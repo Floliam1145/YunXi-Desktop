@@ -33,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -142,6 +143,20 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
     }
 }
 
+/** 按关键字过滤 + 排序（文件夹优先，其余按所选键；时间缺失时退回名称） */
+private fun visibleFiles(src: List<ShareFile>, query: String, sortKey: Int, desc: Boolean): List<ShareFile> {
+    val filtered = if (query.isBlank()) src else src.filter { it.fname.contains(query, ignoreCase = true) }
+    val byName = compareBy<ShareFile> { it.fname.lowercase() }
+    val comparator = when (sortKey) {
+        1 -> compareBy { it.fsize }
+        2 -> compareBy { it.modifyTime.ifBlank { "" } }
+        else -> byName
+    }
+    return filtered.sortedWith(
+        compareByDescending<ShareFile> { it.isdir }.then(if (desc) comparator.reversed() else comparator)
+    )
+}
+
 /** 网盘列表里的一张卡片：登录状态 + 操作；点卡片进入该网盘 */
 @Composable
 private fun PlatformCard(
@@ -195,6 +210,9 @@ private fun PlatformCard(
 @Composable
 private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope: CoroutineScope) {
     val cloud = services.cloud
+    var query by remember { mutableStateOf("") }
+    var sortKey by remember { mutableStateOf(0) }
+    var sortDesc by remember { mutableStateOf(false) }
     val err = cloud.error
     val msg = cloud.message
     if (err != null) {
@@ -231,6 +249,22 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
         }
     }
     Spacer(Modifier.height(6.dp))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.width(260.dp),
+            placeholder = { Text("按文件名筛选") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodySmall,
+        )
+        listOf("名称" to 0, "大小" to 1, "时间" to 2).forEach { (label, key) ->
+            FilterChip(selected = sortKey == key, onClick = {
+                if (sortKey == key) sortDesc = !sortDesc else sortKey = key
+            }, label = { Text(label + if (sortKey == key && sortDesc) " ↓" else "") })
+        }
+    }
+    Spacer(Modifier.height(4.dp))
     if (cloud.operating) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -251,10 +285,10 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    Text("共 " + cloud.files.size + " 项", style = MaterialTheme.typography.bodySmall,
+                    Text("共 " + visibleFiles(cloud.files, query, sortKey, sortDesc).size + " / " + cloud.files.size + " 项", style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(cloud.files, key = { it.fid }) { f ->
+                        items(visibleFiles(cloud.files, query, sortKey, sortDesc), key = { it.fid }) { f ->
                             CloudRow(
                                 file = f,
                                 busy = cloud.operating,

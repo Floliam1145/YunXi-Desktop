@@ -50,17 +50,18 @@ fun DownloadScreen(services: AppServices, snackbar: SnackbarHostState) {
             Spacer(Modifier.width(12.dp))
             Text("共 " + tasks.size + " 个任务", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.weight(1f))
+            // 与托盘菜单共用同一套服务层方法
             OutlinedButton(onClick = {
                 scope.launch {
-                    tasks.filter { it.status == DownloadTaskEntity.STATUS_DOWNLOADING || it.status == DownloadTaskEntity.STATUS_PENDING }
-                        .forEach { services.downloadManager.pause(it.id) }
+                    val n = services.pauseAllDownloads()
+                    snackbar.showSnackbar(if (n == 0) "没有正在进行的下载" else "已暂停 " + n + " 个任务")
                 }
             }) { Text("全部暂停") }
             Spacer(Modifier.width(8.dp))
             OutlinedButton(onClick = {
                 scope.launch {
-                    tasks.filter { it.status == DownloadTaskEntity.STATUS_PAUSED || it.status == DownloadTaskEntity.STATUS_FAILED }
-                        .forEach { services.downloadManager.start(it.id) }
+                    val n = services.resumeAllDownloads()
+                    snackbar.showSnackbar(if (n == 0) "没有已暂停的任务" else "已继续 " + n + " 个任务")
                 }
             }) { Text("全部恢复") }
         }

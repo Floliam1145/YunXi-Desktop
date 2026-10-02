@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -166,6 +167,19 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
             }
             SettingsRow("下载目录", subtitle = services.effectiveDownloadDir().absolutePath) {
                 OutlinedButton(onClick = { openDir(services.effectiveDownloadDir()) }) { Text("打开") }
+            }
+        }
+
+        // ---------------- 启动与托盘 ----------------
+        SectionLabel("启动与托盘")
+        SettingsGroup {
+            var trayOn by remember { mutableStateOf(services.settings.closeToTray) }
+            var clipOn by remember { mutableStateOf(services.settings.clipboardWatch) }
+            SettingsRow("关闭窗口时收进托盘", subtitle = "下载继续在后台进行；双击托盘图标回到窗口，右键菜单可退出") {
+                Switch(checked = trayOn, onCheckedChange = { trayOn = it; services.settings.closeToTray = it })
+            }
+            SettingsRow("剪贴板识别", subtitle = "复制分享链接后，在「解析」页提示一键解析") {
+                Switch(checked = clipOn, onCheckedChange = { clipOn = it; services.settings.clipboardWatch = it })
             }
         }
 

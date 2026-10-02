@@ -1,5 +1,7 @@
 package com.yunx.desktop
 
+import com.yunx.app.data.db.DownloadTaskEntity
+import kotlinx.coroutines.flow.first
 import com.yunx.app.data.download.ChunkDownloader
 import com.yunx.app.data.download.DownloadManager
 import com.yunx.app.data.download.DownloadPlatform
@@ -83,6 +85,21 @@ class AppServices {
     init {
         XunleiDeviceFingerprint.init(File(dataDir(), "xunlei_fp.properties"))
     }
+
+    /** 暂停所有「下载中/排队中」的任务，返回受影响的任务数（托盘菜单用） */
+    suspend fun pauseAllDownloads(): Int {
+        val running = taskDao.observeAll().first()
+            .filter { it.status == DownloadTaskEntity.STATUS_DOWNLOADING || it.status == DownloadTaskEntity.STATUS_PENDING }
+        running.forEach { downloadManager.pause(it.id) }
+        return running.size
+    }
+
+    /** 继续所有「已暂停」的任务，返回受影响的任务数（托盘菜单用） */
+    suspend fun resumeAllDownloads(): Int {
+        val paused = taskDao.observeAll().first().filter { it.status == DownloadTaskEntity.STATUS_PAUSED }
+        paused.forEach { downloadManager.start(it.id) }
+        return paused.size
+    }
 }
 
 /** 设置持久化（JSON 小文件） */
@@ -129,6 +146,21 @@ class SettingsStore(file: File) {
         baseColorState.value = argb
         put("base", argb?.let { "%08X".format(it) } ?: "")
     }
+
+    /** 关闭窗口时收进系统托盘而不是退出（默认开；系统不支持托盘时无效） */
+    var closeToTray: Boolean
+        get() = j.optBoolean("close_to_tray", true)
+        set(v) { put("close_to_tray", v) }
+
+    /** 剪贴板里出现分享链接时在解析页提示一键解析（默认开） */
+    var clipboardWatch: Boolean
+        get() = j.optBoolean("clipboard_watch", true)
+        set(v) { put("clipboard_watch", v) }
+
+    /** 是否已提示过「程序已收进托盘」（只提示一次） */
+    var trayHintShown: Boolean
+        get() = j.optBoolean("tray_hint_shown", false)
+        set(v) { put("tray_hint_shown", v) }
 
     /** 被用户「忽略此版本」的版本号（启动静默检查时不再提示该版本） */
     var skippedVersion: String?

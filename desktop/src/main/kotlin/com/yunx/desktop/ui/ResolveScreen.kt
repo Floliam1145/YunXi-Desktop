@@ -33,10 +33,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -50,6 +53,7 @@ import androidx.compose.ui.unit.sp
 import com.yunx.app.data.db.DownloadTaskEntity
 import com.yunx.app.data.network.ShareLinkParser
 import com.yunx.app.data.network.SharePlatform
+import com.yunx.app.data.network.model.ShareFile
 import com.yunx.desktop.AppServices
 import com.yunx.desktop.app.DriveId
 import com.yunx.desktop.app.ResolvedDownload
@@ -60,6 +64,8 @@ import java.io.File
 import javax.swing.JFileChooser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /* ======================= 解析页 ======================= */
 
@@ -68,6 +74,26 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
     val r = services.resolver
     var link by remember { mutableStateOf("") }
     var pwd by remember { mutableStateOf("") }
+    // 剪贴板自动识别：复制分享链接后自动提示，一键解析（可在设置里关闭）
+    var clipOffer by remember { mutableStateOf<String?>(null) }
+    // 列表搜索 / 排序
+    var query by remember { mutableStateOf("") }
+    var sortKey by remember { mutableStateOf(0) }   // 0=名称 1=大小 2=时间
+    var sortDesc by remember { mutableStateOf(false) }
+
+    // 每 1.5 秒看一次剪贴板；只在「未在浏览分享」且识别到分享链接时提示，避免打扰
+    LaunchedEffect(Unit) {
+        var lastSeen = ""
+        while (true) {
+            kotlinx.coroutines.delay(1500)
+            if (!services.settings.clipboardWatch || r.share != null) continue
+            val text = withContext(Dispatchers.IO) { clipboardText() }
+            if (text.isNullOrBlank() || text == lastSeen || text.length > 3000) continue
+            lastSeen = text
+            val parsed = ShareLinkParser.parse(text)
+            if (parsed != null) clipOffer = text
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Text("分享链接解析", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -83,6 +109,26 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
         }
 
         if (r.share == null) {
+            clipOffer?.let { offer ->
+                Surface(
+                    shape = RoundedCornerShape(8),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("检测到剪贴板里的分享链接", Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = {
+                            link = offer
+                            pwd = ShareLinkParser.parse(offer)?.pwd.orEmpty()
+                            clipOffer = null
+                            r.resolve(offer, ShareLinkParser.parse(offer)?.pwd)
+                        }) { Text("立即解析") }
+                        TextButton(onClick = { clipOffer = null }) { Text("忽略") }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             OutlinedTextField(
                 value = link,
                 onValueChange = { link = it },
@@ -144,7 +190,25 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
             }
             Spacer(Modifier.height(4.dp))
             Text(s.session.title, style = MaterialTheme.typography.titleMedium)
-            Text("共 " + s.files.size + " 项", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(6.dp))
+            // 搜索 + 排序（大分享里找文件用）
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.width(260.dp),
+                    placeholder = { Text("按文件名筛选") },
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodySmall,
+                )
+                listOf("名称" to 0, "大小" to 1, "时间" to 2).forEach { (label, key) ->
+                    FilterChip(selected = sortKey == key, onClick = {
+                        if (sortKey == key) sortDesc = !sortDesc else sortKey = key
+                    }, label = { Text(label + if (sortKey == key && sortDesc) " ↓" else "") })
+                }
+                Text("共 " + visibleFiles(s.files, query, sortKey, sortDesc).size + " / " + s.files.size + " 项",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             Spacer(Modifier.height(8.dp))
             if (r.loading) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
@@ -153,7 +217,7 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
             } else {
                 Card(Modifier.fillMaxSize(), elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)) {
                     LazyColumn(Modifier.fillMaxSize()) {
-                        items(s.files, key = { it.fid }) { f ->
+                        items(visibleFiles(s.files, query, sortKey, sortDesc), key = { it.fid }) { f ->
                             FileRow(
                                 file = f,
                                 loading = r.downloading,
@@ -175,6 +239,22 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
             }
         }
     }
+}
+
+/** 按关键字过滤 + 排序分享列表：文件夹优先，其余按所选键（时间缺失时退回名称） */
+private fun visibleFiles(src: List<ShareFile>, query: String, sortKey: Int, desc: Boolean): List<ShareFile> {
+    val filtered = if (query.isBlank()) src else src.filter { it.fname.contains(query, ignoreCase = true) }
+    val byName = compareBy<ShareFile> { it.fname.lowercase() }
+    val comparator = when (sortKey) {
+        1 -> compareBy { it.fsize }
+        2 -> compareBy { it.modifyTime.ifBlank { "" } }
+        else -> byName
+    }
+    return filtered.sortedWith(
+        compareByDescending<ShareFile> { it.isdir }.then(
+            if (desc) comparator.reversed() else comparator
+        )
+    )
 }
 
 private suspend fun enqueue(services: AppServices, dl: ResolvedDownload) {

@@ -33,6 +33,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
+import com.yunx.app.data.db.DownloadTaskEntity
+import com.yunx.desktop.app.TrayController
 import com.yunx.desktop.ui.AboutScreen
 import com.yunx.desktop.ui.CloudScreen
 import com.yunx.desktop.ui.DownloadScreen
@@ -63,17 +66,76 @@ import kotlinx.coroutines.withContext
 fun main() = application {
     val services = remember { AppServices() }
     val windowState = rememberWindowState(size = initialWindowSize(services.settings))
+    var tray by remember { mutableStateOf<TrayController?>(null) }
+    var exitRequested by remember { mutableStateOf(false) }
+    // onCloseRequest 在 WindowScope 之外求值，拿不到 window；由内容作用域捕获一次
+    var windowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+    val uiScope = rememberCoroutineScope()
+
     Window(
         onCloseRequest = {
             // 记住窗口尺寸，下次启动沿用
             services.settings.windowWidth = windowState.size.width.value.toInt()
             services.settings.windowHeight = windowState.size.height.value.toInt()
-            exitApplication()
+            val t = tray
+            if (!exitRequested && services.settings.closeToTray && t != null) {
+                // 收进托盘：下载继续在后台跑，双击托盘图标唤回窗口（右键菜单可退出）
+                windowRef?.isVisible = false
+                if (!services.settings.trayHintShown) {
+                    t.notify("云析已收进托盘", "下载会继续在后台进行。双击托盘图标重新打开窗口，右键菜单可暂停/退出。")
+                    services.settings.trayHintShown = true
+                }
+            } else {
+                tray?.dispose()
+                exitApplication()
+            }
         },
         title = "云析",
         icon = remember { loadAppIcon()?.let { BitmapPainter(it) } },
         state = windowState,
     ) {
+        windowRef = window   // 捕获窗口引用供关闭处理使用
+
+        // ---- 系统托盘：关闭到托盘 + 右键菜单（暂停/继续全部、退出） ----
+        LaunchedEffect(Unit) {
+            val t = TrayController(
+                onShow = { javax.swing.SwingUtilities.invokeLater { window.isVisible = true; window.toFront() } },
+                onPauseAll = {
+                    uiScope.launch {
+                        val n = services.pauseAllDownloads()
+                        tray?.notify("暂停全部下载", if (n == 0) "没有正在进行的下载任务" else "已暂停 " + n + " 个任务")
+                    }
+                },
+                onResumeAll = {
+                    uiScope.launch {
+                        val n = services.resumeAllDownloads()
+                        tray?.notify("继续全部下载", if (n == 0) "没有已暂停的任务" else "已继续 " + n + " 个任务")
+                    }
+                },
+                onExit = { exitRequested = true },
+            )
+            t.install()
+            tray = t
+        }
+        LaunchedEffect(exitRequested) {
+            if (exitRequested) { tray?.dispose(); exitApplication() }
+        }
+
+        // ---- 下载完成 → 托盘气泡通知 ----
+        val tasks by services.taskDao.observeAll().collectAsState(initial = emptyList())
+        val seenStatus = remember { mutableMapOf<Long, Int>() }
+        LaunchedEffect(tasks) {
+            tasks.forEach { task ->
+                val prev = seenStatus[task.id]
+                if (prev != null && prev != DownloadTaskEntity.STATUS_COMPLETED &&
+                    task.status == DownloadTaskEntity.STATUS_COMPLETED
+                ) {
+                    tray?.notify("下载完成", task.fileName)
+                }
+                seenStatus[task.id] = task.status
+            }
+        }
+
         AppRoot(
             services = services,
             // 确认框出现时把窗口提到最前并临时置顶：此时用户正在浏览器里登录，看不到 App
