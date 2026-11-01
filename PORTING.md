@@ -224,3 +224,16 @@
 
 至此 **9 个平台的个人盘浏览**（夸克/UC/百度/139/123/115/光鸭/蓝奏/优享）全部接通，
 其中 5 个支持上传。
+
+#### 第十五阶段：视频解析（最后一块上游功能）
+
+- `HeadlessWebView` 改为**桌面真实现**：启动本机 Edge/Chrome 无头实例（独立临时 profile + 空闲端口）
+  → `/json/new` 建页面 target → `Page.navigate` → 轮询 `Runtime.evaluate(readyCheckJs)`
+  → 取 `extractJs` 结果；结束按**调试端口**找宿主 PID 杀进程树（绝不按进程名杀浏览器）
+  - 关键坑：新版 Chromium 拒绝外部 origin 的 WS 调试连接，必须加 `--remote-allow-origins=*`
+  - 实测：`document.title` = `Example Domain`（首启 6.6s，热启 2.4s）；退出后残留进程 **0**
+- `VideoAccountRepository` 桌面版（`AppEnv.prefs` 按平台存一条 Cookie），并入了 `VideoParseRepository`
+- 解析页：识别视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）→ 显示标题/作者/清晰度列表 → 点下载入队
+
+实测：B 站真实链接 `BV1GJ411x7h7` 810ms 返回标题、作者、720P 直链；AcFun 假 ID 正确报 404。
+7 个平台里 5 个的合成链接能被 `VideoLinkParser` 识别（小红书/微博需真实 ID 格式）。

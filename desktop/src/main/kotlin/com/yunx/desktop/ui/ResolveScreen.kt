@@ -167,7 +167,10 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 Spacer(Modifier.width(12.dp))
                 Button(onClick = {
                     // GitHub 链接走独立解析器（不是网盘分享），直链直接入队下载
-                    when (val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())) {
+                    // 先看是不是视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）
+                    if (com.yunx.app.data.network.video.VideoLinkParser.parse(link.trim()) != null) {
+                        r.parseVideo(link.trim())
+                    } else when (val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())) {
                         // 直链：直接入队下载
                         is com.yunx.app.data.network.GitHubLinkType.DirectFile -> scope.launch {
                             val (ok, msg) = r.downloadGitHub(link.trim()) { url, name ->
@@ -193,6 +196,55 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 if (link.isNotBlank()) {
                     Spacer(Modifier.width(4.dp))
                     TextButton(onClick = { link = ""; pwd = "" }) { Text("清空") }
+                }
+            }
+            // ---------- 视频解析结果 ----------
+            val vid = r.video
+            if (r.videoLoading) {
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    Spacer(Modifier.width(8.dp))
+                    Text("视频解析中…", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            if (vid != null) {
+                Spacer(Modifier.height(12.dp))
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text(vid.title.ifBlank { "（无标题）" }, fontWeight = FontWeight.Medium, maxLines = 2)
+                        val sub = listOf(vid.author, vid.platform.displayName)
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                        if (sub.isNotBlank()) {
+                            Text(sub, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        vid.medias.forEach { media ->
+                            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    (media.quality.ifBlank { media.kind.name }) + "  " +
+                                        (if (media.size > 0) formatSize(media.size) else ""),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall, maxLines = 1,
+                                )
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        val name = media.fileName.ifBlank {
+                                            (vid.title.ifBlank { "video" }).take(40) + ".mp4"
+                                        }
+                                        services.downloadManager.enqueue(
+                                            url = media.url,
+                                            fileName = name,
+                                            headers = media.headers,
+                                            platform = com.yunx.app.data.download.DownloadPlatform.VIDEO,
+                                        )
+                                        snackbar.showSnackbar("已加入下载：" + name)
+                                    }
+                                }) { Text("下载") }
+                            }
+                        }
+                        TextButton(onClick = { r.clearVideo(); link = "" }) { Text("清除") }
+                    }
                 }
             }
             // ---------- GitHub 仓库浏览（release 附件直接下载）----------

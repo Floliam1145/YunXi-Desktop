@@ -68,6 +68,35 @@ class ResolveController(private val login: DriveLogin) {
 
     private var repo: ShareResolveRepository? = null
 
+    /** 视频解析结果（上游 v1.3.1）：识别到视频链接时展示，否则为 null */
+    var video by mutableStateOf<com.yunx.app.data.network.video.VideoParseResult?>(null); private set
+    var videoLoading by mutableStateOf(false); private set
+    private val videoRepo by lazy {
+        com.yunx.app.data.repository.VideoParseRepository(
+            com.yunx.app.data.repository.VideoAccountRepository(),
+        )
+    }
+
+    /** 解析视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）；识别不到返回 false */
+    fun parseVideo(text: String, onDone: (Boolean) -> Unit = {}) {
+        if (com.yunx.app.data.network.video.VideoLinkParser.parse(text) == null) {
+            onDone(false); return
+        }
+        video = null; error = null
+        scope.launch {
+            videoLoading = true
+            try {
+                video = videoRepo.parse(text)
+                onDone(true)
+            } catch (t: Throwable) {
+                error = "视频解析失败：" + (t.message ?: t.javaClass.simpleName)
+                onDone(true)
+            } finally { videoLoading = false }
+        }
+    }
+
+    fun clearVideo() { video = null }
+
     /** GitHub 仓库浏览（上游 v1.3.1）：release 列表 + 附件 */
     var ghReleases by mutableStateOf<List<GhReleaseInfo>?>(null); private set
     var ghRepoLabel by mutableStateOf(""); private set
