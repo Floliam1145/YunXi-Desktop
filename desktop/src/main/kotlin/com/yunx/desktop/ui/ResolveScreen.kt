@@ -167,9 +167,9 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 Spacer(Modifier.width(12.dp))
                 Button(onClick = {
                     // GitHub 链接走独立解析器（不是网盘分享），直链直接入队下载
-                    val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())
-                    if (gh != null) {
-                        scope.launch {
+                    when (val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())) {
+                        // 直链：直接入队下载
+                        is com.yunx.app.data.network.GitHubLinkType.DirectFile -> scope.launch {
                             val (ok, msg) = r.downloadGitHub(link.trim()) { url, name ->
                                 services.downloadManager.enqueue(
                                     url = url,
@@ -179,8 +179,12 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                             }
                             snackbar.showSnackbar(msg)
                         }
-                    } else {
-                        r.resolve(link, pwd.ifBlank { null })
+                        // 仓库：打开 release 浏览
+                        is com.yunx.app.data.network.GitHubLinkType.Repository -> r.openGitHubRepo(gh.owner, gh.repo)
+                        is com.yunx.app.data.network.GitHubLinkType.Account -> scope.launch {
+                            snackbar.showSnackbar("这是 GitHub 用户主页，请粘贴仓库或文件链接")
+                        }
+                        null -> r.resolve(link, pwd.ifBlank { null })
                     }
                 }, enabled = link.isNotBlank() && !r.loading) {
                     if (r.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -189,6 +193,51 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 if (link.isNotBlank()) {
                     Spacer(Modifier.width(4.dp))
                     TextButton(onClick = { link = ""; pwd = "" }) { Text("清空") }
+                }
+            }
+            // ---------- GitHub 仓库浏览（release 附件直接下载）----------
+            val ghRel = r.ghReleases
+            if (r.ghLoading || ghRel != null) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("GitHub · " + r.ghRepoLabel, style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold)
+                    if (r.ghLoading) {
+                        Spacer(Modifier.width(10.dp))
+                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                ghRel.orEmpty().forEach { rel ->
+                    Card(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text(rel.name, fontWeight = FontWeight.Medium, maxLines = 1)
+                            Text(rel.tag, style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            rel.assets.forEach { asset ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(asset.name, Modifier.weight(1f), maxLines = 1,
+                                        style = MaterialTheme.typography.bodySmall)
+                                    Text(formatSize(asset.size), style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(8.dp))
+                                    TextButton(onClick = {
+                                        scope.launch {
+                                            services.downloadManager.enqueue(
+                                                url = asset.url,
+                                                fileName = asset.name,
+                                                platform = com.yunx.app.data.download.DownloadPlatform.GITHUB,
+                                            )
+                                            snackbar.showSnackbar("已加入下载：" + asset.name)
+                                        }
+                                    }) { Text("下载") }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else {

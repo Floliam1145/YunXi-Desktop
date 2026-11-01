@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -168,6 +169,30 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
         }
 
         // ---------------- 启动与托盘 ----------------
+        SectionLabel("GitHub")
+        var ghToken by remember { mutableStateOf(com.yunx.app.data.network.GitHubTokenStore.getToken().orEmpty()) }
+        SettingsRow(
+            title = "GitHub Token",
+            subtitle = "用于浏览 GitHub 仓库 / 下载 Release；不填则用匿名限额（60 次/小时，容易受限流）",
+        ) {
+            OutlinedTextField(
+                value = ghToken, onValueChange = { ghToken = it },
+                modifier = Modifier.width(300.dp), singleLine = true,
+                label = { Text("Personal Access Token（可留空）") },
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = {
+                val ok = com.yunx.app.data.network.GitHubTokenStore.setToken(ghToken.trim().ifBlank { null })
+                scope.launch { snackbar.showSnackbar(if (ok) "已保存 GitHub Token" else "Token 保存失败") }
+            }) { Text("保存") }
+            Spacer(Modifier.width(6.dp))
+            TextButton(onClick = {
+                com.yunx.app.data.network.GitHubTokenStore.setToken(null)
+                ghToken = ""
+                scope.launch { snackbar.showSnackbar("已清除 GitHub Token（回到匿名限额）") }
+            }) { Text("清除") }
+        }
+
         SectionLabel("启动与托盘")
         SettingsGroup {
             var trayOn by remember { mutableStateOf(services.settings.closeToTray) }

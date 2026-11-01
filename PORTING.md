@@ -133,3 +133,15 @@
 
 实测（无头探针，真实网络）：`raw/main/README.md` → `DirectFile` → 入队 → **7647 字节落盘、status=3（完成）**，
 随后任务与文件均已清理，未在你的下载目录留垃圾。
+
+#### 第七阶段：GitHub 仓库浏览 + Token 设置 + 凭据门槛修正
+
+- 解析页对仓库链接（如 `github.com/owner/repo`）提供 **Release 浏览**：列出带附件的 release，
+  每个附件一行「文件名 / 大小 / 下载」，点下载直接入队（平台 `github`）
+- `GitHubApi.getReleases` 失败与「没有附件」区分开：API 限流会提示去设置里填 GitHub Token
+- 设置页新增「GitHub」分区：`GitHubTokenStore` 的保存 / 清除（匿名限额 60 次/小时）
+- 修正凭据门槛：蓝奏、115、光鸭等**匿名可见**的分享不再被「请先登录」拦住（原先对所有平台一刀切）
+- 版本说明从「上游 YunX 1.2.7 移植」更正为「上游 YunX v1.3.1 同步」
+
+实测：设置页 GitHub Token 行渲染正常（截图）；GitHub 匿名 API 当前被限流（403），
+提示文案按预期指向 Token 配置——这正是上限定流的真实场景。

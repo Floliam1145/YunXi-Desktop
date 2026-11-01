@@ -68,6 +68,38 @@ class ResolveController(private val login: DriveLogin) {
 
     private var repo: ShareResolveRepository? = null
 
+    /** GitHub 仓库浏览（上游 v1.3.1）：release 列表 + 附件 */
+    var ghReleases by mutableStateOf<List<GhReleaseInfo>?>(null); private set
+    var ghRepoLabel by mutableStateOf(""); private set
+    var ghLoading by mutableStateOf(false); private set
+
+    /** 打开 GitHub 仓库：拉最近的 release（只保留带附件的） */
+    fun openGitHubRepo(owner: String, repoName: String) {
+        ghRepoLabel = owner + "/" + repoName
+        ghReleases = null
+        ghLoading = true
+        error = null
+        scope.launch {
+            try {
+                val fetched = com.yunx.app.data.network.GitHubApi().getReleases(owner, repoName)
+                if (fetched == null) {
+                    error = "读取 GitHub 失败：可能触发 API 限流（未登录 60 次/小时），请在设置里填 GitHub Token"
+                    return@launch
+                }
+                val list = fetched
+                val mapped = list.mapNotNull { rel ->
+                    val assets = rel.assets.map { GhAssetInfo(it.name, it.size, it.downloadUrl) }
+                    if (assets.isEmpty()) null
+                    else GhReleaseInfo(rel.tagName, rel.name.orEmpty().ifBlank { rel.tagName }, assets)
+                }
+                ghReleases = mapped
+                if (mapped.isEmpty()) error = "该仓库没有带附件的 Release"
+            } catch (t: Throwable) {
+                error = "读取 GitHub 仓库失败：" + (t.message ?: t.javaClass.simpleName)
+            } finally { ghLoading = false }
+        }
+    }
+
     fun reset() {
         platform = null; share = null; repo = null; error = null; message = null
     }
@@ -82,7 +114,7 @@ class ResolveController(private val login: DriveLogin) {
         val parsed = ShareLinkParser.parse(link)
         if (parsed == null) { error = "无法识别该分享链接（支持夸克/UC/迅雷/百度/139/123）"; return }
         val p = parsed.platform
-        if (p != SharePlatform.PAN123 && credentialOrEmpty(p).isBlank()) {
+        if (requiresLogin(p) && credentialOrEmpty(p).isBlank()) {
             error = "请先登录" + platformLabel(p) + "（在网盘页粘贴 Cookie 登录）"
             return
         }
@@ -243,6 +275,13 @@ class ResolveController(private val login: DriveLogin) {
         else -> "其他网盘"
     }
 
+    /** 哪些平台必须有登录态才能解析分享（蓝奏/115 的分享页匿名可见，光鸭试公开接口） */
+    private fun requiresLogin(p: SharePlatform): Boolean = when (p) {
+        SharePlatform.QUARK, SharePlatform.UC, SharePlatform.BAIDU, SharePlatform.C139,
+        SharePlatform.XUNLEI, SharePlatform.ILANZOU -> true
+        else -> false
+    }
+
     private fun credentialOrEmpty(p: SharePlatform): String = when (p) {
         SharePlatform.QUARK -> login.account("QUARK")?.cookie.orEmpty()
         SharePlatform.UC -> login.account("UC")?.cookie.orEmpty()
@@ -305,6 +344,10 @@ class ResolveController(private val login: DriveLogin) {
         )
     }
 }
+
+/** GitHub release 展示条目 */
+data class GhReleaseInfo(val tag: String, val name: String, val assets: List<GhAssetInfo>)
+data class GhAssetInfo(val name: String, val size: Long, val url: String)
 
 fun formatSize(bytes: Long): String {
     if (bytes <= 0) return "0 B"
