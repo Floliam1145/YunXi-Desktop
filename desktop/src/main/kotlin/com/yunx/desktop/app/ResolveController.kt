@@ -153,6 +153,28 @@ class ResolveController(private val login: DriveLogin) {
         } finally { downloading = false }
     }
 
+    /**
+     * GitHub 链接（上游 v1.3.1 新增解析）：release 直链 / raw 文件直接入队下载，
+     * 仓库页给出去到发布页的提示（仓库浏览 UI 待移植）。
+     */
+    suspend fun downloadGitHub(
+        text: String,
+        enqueue: suspend (url: String, fileName: String) -> Unit,
+    ): Pair<Boolean, String> {
+        val parsed = com.yunx.app.data.network.GitHubLinkParser.parse(text.trim())
+            ?: return false to "无法识别的 GitHub 链接"
+        return when (parsed) {
+            is com.yunx.app.data.network.GitHubLinkType.DirectFile -> {
+                enqueue(parsed.url, parsed.fileName)
+                true to ("已加入下载：" + parsed.fileName)
+            }
+            is com.yunx.app.data.network.GitHubLinkType.Repository ->
+                false to "这是仓库链接，请粘贴具体文件（releases/download/… 或 raw/…）"
+            is com.yunx.app.data.network.GitHubLinkType.Account ->
+                false to "这是用户主页链接，请粘贴具体文件直链"
+        }
+    }
+
     private fun finalUrlAndHeaders(
         p: SharePlatform,
         link: DownloadLink,

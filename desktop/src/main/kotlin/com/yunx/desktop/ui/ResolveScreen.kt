@@ -165,7 +165,24 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                     label = { Text("提取码（可选）") },
                 )
                 Spacer(Modifier.width(12.dp))
-                Button(onClick = { r.resolve(link, pwd.ifBlank { null }) }, enabled = link.isNotBlank() && !r.loading) {
+                Button(onClick = {
+                    // GitHub 链接走独立解析器（不是网盘分享），直链直接入队下载
+                    val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())
+                    if (gh != null) {
+                        scope.launch {
+                            val (ok, msg) = r.downloadGitHub(link.trim()) { url, name ->
+                                services.downloadManager.enqueue(
+                                    url = url,
+                                    fileName = name,
+                                    platform = com.yunx.app.data.download.DownloadPlatform.GITHUB,
+                                )
+                            }
+                            snackbar.showSnackbar(msg)
+                        }
+                    } else {
+                        r.resolve(link, pwd.ifBlank { null })
+                    }
+                }, enabled = link.isNotBlank() && !r.loading) {
                     if (r.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     Text("解析")
                 }
