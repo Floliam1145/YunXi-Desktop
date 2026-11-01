@@ -156,6 +156,11 @@ class SettingsStore(file: File) {
         set(v) { put("close_to_tray", v) }
 
     /** 剪贴板里出现分享链接时在解析页提示一键解析（默认开） */
+    /** 贴边自动收起（QQ 风格） */
+    var edgeAutoHide: Boolean
+        get() = j.optBoolean("edge_auto_hide", true)
+        set(v) { put("edge_auto_hide", v) }
+
     var clipboardWatch: Boolean
         get() = j.optBoolean("clipboard_watch", true)
         set(v) { put("clipboard_watch", v) }

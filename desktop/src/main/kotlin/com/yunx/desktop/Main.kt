@@ -88,6 +88,13 @@ fun main() = application {
     // onCloseRequest 在 WindowScope 之外求值，拿不到 window；由内容作用域捕获一次
     var windowRef by remember { mutableStateOf<java.awt.Window?>(null) }
     val uiScope = rememberCoroutineScope()
+    // 贴边自动收起（QQ 风格）：窗口停靠左/右边缘后，鼠标离开即滑出屏幕只留窄条，靠近再滑回
+    androidx.compose.runtime.LaunchedEffect(windowRef) {
+        windowRef?.let { w ->
+            val guard = com.yunx.desktop.app.EdgeAutoHide(w) { services.settings.edgeAutoHide }
+            guard.start()
+        }
+    }
 
     Window(
         onCloseRequest = {
@@ -184,10 +191,10 @@ private fun initialWindowSize(settings: SettingsStore): DpSize {
     val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
     val maxWidth = (screen.width / density * 0.92f).toInt()
     val maxHeight = (screen.height / density * 0.92f).toInt()
-    // 手机形态：先用满可用高度，再按 9:19.5 反推宽度（1080p 屏约 300×648dp），
-    // 避免"宽度固定但高度被屏幕裁掉"导致比例变成方屏
+    // 手机形态但要够用：宽度优先取 480dp，屏幕放不下时按可用空间收缩；高度用满可用高度
     val height = maxHeight.coerceAtMost(960)
-    val width = (height / PHONE_ASPECT).toInt().coerceIn(300, maxWidth)
+    val width = maxOf(520.coerceAtMost(maxWidth), (height / PHONE_ASPECT).toInt() / 2)
+        .coerceAtMost(maxWidth)
     return DpSize(width.dp, height.dp)
 }
 
