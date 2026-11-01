@@ -236,6 +236,38 @@ class DriveLogin(private val store: DriveAccountStore) {
     }
 
     /** 登录分发：UI 表单 → 平台保存校验 */
+    /** 115 网盘：Cookie 需含 UID（其余 CID/KID/SEID 一并带上），用 fetchNickname 验一次 */
+    suspend fun savePan115(raw: String): LoginOutcome {
+        val cookie = raw.trim()
+        if (!com.yunx.app.data.network.Pan115Constants.hasLoginCookie(cookie)) {
+            return LoginOutcome(false, "Cookie 里没有 UID 字段，请重新复制完整的 115 登录 Cookie")
+        }
+        val nickname = runCatching { com.yunx.app.data.network.Pan115Api().fetchNickname(cookie) }.getOrNull()
+            ?: "115用户"
+        store.set(DriveAccount(id = "PAN115", platform = DriveId.PAN115.name, nickname = nickname, cookie = cookie))
+        return LoginOutcome(true, "115网盘登录成功：" + nickname)
+    }
+
+    /** 光鸭云盘：粘贴 access_token（或整段 Cookie，取其中的 access_token/token） */
+    suspend fun saveGuangYa(raw: String): LoginOutcome {
+        val value = raw.trim()
+        if (value.isBlank()) return LoginOutcome(false, "请粘贴光鸭的 access_token 或 Cookie")
+        // 整段 Cookie 里挑 token；纯 token 则原样使用
+        val token = com.yunx.app.data.network.Pan115Constants.cookieValue(value, "access_token")
+            ?: com.yunx.app.data.network.Pan115Constants.cookieValue(value, "token")
+            ?: value
+        store.set(DriveAccount(id = "GUANGYA", platform = DriveId.GUANGYA.name, nickname = "光鸭用户", accessToken = token))
+        return LoginOutcome(true, "光鸭云盘已保存凭证")
+    }
+
+    /** 蓝奏云：分享解析通常无需登录，账号仅用于个人盘；保存 Cookie 供后续使用 */
+    suspend fun saveLanzou(raw: String): LoginOutcome {
+        val cookie = raw.trim()
+        if (cookie.isBlank()) return LoginOutcome(false, "请粘贴蓝奏账号 Cookie（可留空，公开分享无需登录）")
+        store.set(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = "蓝奏用户", cookie = cookie))
+        return LoginOutcome(true, "蓝奏云已保存凭证")
+    }
+
     suspend fun save(id: String, values: Map<String, String>): LoginOutcome = when (id) {
         DriveId.QUARK.name -> saveQuark(values["raw"].orEmpty())
         DriveId.UC.name -> saveUC(values["raw"].orEmpty())
@@ -243,6 +275,9 @@ class DriveLogin(private val store: DriveAccountStore) {
         DriveId.C139.name -> saveC139(values["raw"].orEmpty())
         DriveId.PAN123.name -> savePan123(values["raw"].orEmpty())
         DriveId.XUNLEI.name -> saveXunleiTokens(values["access"].orEmpty(), values["refresh"].orEmpty())
+        DriveId.PAN115.name -> savePan115(values["raw"].orEmpty())
+        DriveId.GUANGYA.name -> saveGuangYa(values["raw"].orEmpty())
+        DriveId.LANZOU.name -> saveLanzou(values["raw"].orEmpty())
         else -> LoginOutcome(false, "未知平台")
     }
     fun logout(id: String) = store.remove(id)
