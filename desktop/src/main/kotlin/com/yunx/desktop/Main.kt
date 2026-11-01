@@ -20,10 +20,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -46,6 +49,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -178,6 +182,7 @@ private enum class Tab(val icon: androidx.compose.ui.graphics.vector.ImageVector
     ABOUT(YunxIcons.About, "关于")
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
     LaunchedEffect(Unit) {
@@ -219,29 +224,37 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
             baseArgb = services.settings.baseArgb,
         ),
     ) {
+        // 与手机版一致：顶部标题栏 + 底部导航栏（标题随当前页变化）
         Scaffold(
             snackbarHost = { SnackbarHost(snackbar) },
-        ) { pad ->
-            Row(Modifier.padding(pad)) {
-                NavigationRail(Modifier.fillMaxHeight()) {
-                    Spacer(Modifier.height(12.dp))
+            topBar = {
+                TopAppBar(
+                    title = { Text(tab.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            bottomBar = {
+                NavigationBar {
                     Tab.entries.forEach { t ->
-                        val selected = t == tab
-                        NavigationRailItem(
-                            selected = selected,
+                        NavigationBarItem(
+                            selected = t == tab,
                             onClick = { tab = t },
                             icon = {
                                 Icon(
                                     imageVector = t.icon,
                                     contentDescription = t.label,
-                                    modifier = Modifier.size(24.dp),
+                                    modifier = Modifier.size(22.dp),
                                 )
                             },
-                            label = { Text(t.label) },
+                            label = { Text(t.label, style = MaterialTheme.typography.labelSmall) },
                         )
                     }
                 }
-                Surface(Modifier.weight(1f).fillMaxHeight()) {
+            },
+        ) { pad ->
+            Surface(Modifier.fillMaxSize().padding(pad)) {
                     // 页面切换动画：按导航方向左右滑入 + 淡入淡出
                     AnimatedContent(
                         targetState = tab,
@@ -261,7 +274,6 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                             Tab.ABOUT -> AboutScreen(services, snackbar)
                         }
                     }
-                }
             }
         }
         // 网页登录识别到登录态后，先由用户决定：保存并关闭 / 继续登录

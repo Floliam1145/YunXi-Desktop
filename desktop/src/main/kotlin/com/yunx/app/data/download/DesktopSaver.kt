@@ -4,6 +4,7 @@
  */
 package com.yunx.app.data.download
 
+import com.yunx.app.util.DownloadFileNames
 import java.io.File
 
 object DesktopSaver {
@@ -21,7 +22,7 @@ object DesktopSaver {
     fun save(fileName: String, src: File, saveDir: String?): String? {
         val dir = if (!saveDir.isNullOrBlank()) File(saveDir) else defaultDir()
         if (!dir.isDirectory && !dir.mkdirs()) return null
-        val normalized = fileName.replace('/', File.separatorChar).replace('\\', File.separatorChar)
+        val normalized = DownloadFileNames.normalize(fileName).replace('/', File.separatorChar).replace('\\', File.separatorChar)
         val target = File(dir, normalized)
         val parent = target.parentFile ?: dir
         if (!parent.isDirectory && !parent.mkdirs()) return null
@@ -42,7 +43,10 @@ object DesktopSaver {
     fun prepare(fileName: String, saveDir: String?): File? {
         val dir = if (!saveDir.isNullOrBlank()) File(saveDir) else defaultDir()
         if (!dir.isDirectory && !dir.mkdirs()) return null
-        val normalized = fileName.replace('/', File.separatorChar).replace('\\', File.separatorChar)
+        // 同步上游 #215：把「(1) 顶到扩展名后面」「x.md.txt」这类坏名字修回来，
+        // 否则装包/系统按末尾后缀认类型会认不出（用户看到的是"下载的 apk 打不开"）
+        val safeName = DownloadFileNames.normalize(fileName)
+        val normalized = safeName.replace('/', File.separatorChar).replace('\\', File.separatorChar)
         val target = File(dir, normalized)
         val parent = target.parentFile ?: dir
         if (!parent.isDirectory && !parent.mkdirs()) return null

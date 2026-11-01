@@ -87,9 +87,6 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
     }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp).verticalScroll(rememberScrollState())) {
-        Text("设置", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(6.dp))
-
         // ---------------- 下载 ----------------
         SectionLabel("下载")
         SettingsGroup {

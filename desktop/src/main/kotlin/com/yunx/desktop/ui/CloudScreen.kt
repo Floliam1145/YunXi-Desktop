@@ -73,8 +73,6 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
     if (opened == null) {
         // ---------------- 一级：网盘列表 ----------------
         Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Text("网盘", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(4.dp))
             Text("登录后点卡片即可浏览该网盘的文件；卡上可直接登录 / 退出",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))

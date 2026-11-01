@@ -46,8 +46,6 @@ fun DownloadScreen(services: AppServices, snackbar: SnackbarHostState) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("下载管理", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.width(12.dp))
             Text("共 " + tasks.size + " 个任务", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.weight(1f))
             // 与托盘菜单共用同一套服务层方法

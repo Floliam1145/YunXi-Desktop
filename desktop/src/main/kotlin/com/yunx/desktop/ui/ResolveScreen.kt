@@ -96,9 +96,6 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp)) {
-        Text("分享链接解析", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-
         r.error?.let { e ->
             ErrorBanner(e) { r.consumeError() }
             Spacer(Modifier.height(8.dp))

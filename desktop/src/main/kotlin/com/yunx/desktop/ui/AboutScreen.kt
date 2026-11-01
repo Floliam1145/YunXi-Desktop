@@ -44,7 +44,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** 应用版本（与打包配置保持一致） */
-const val APP_VERSION = "0.4.9"
+const val APP_VERSION = "0.5.0"
 
 private const val REPO_URL = "https://github.com/Floliam675/YunX-Desktop"
 private const val RELEASES_URL = REPO_URL + "/releases"
@@ -68,7 +68,6 @@ fun AboutScreen(services: AppServices, snackbar: SnackbarHostState) {
     }
 
     Column(Modifier.fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
-        Text("关于", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(12.dp))
 
         AboutCard("YunX Desktop（云析 · 桌面版）") {
