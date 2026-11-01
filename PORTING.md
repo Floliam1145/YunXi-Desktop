@@ -297,3 +297,16 @@
 | 底栏高度 | `heightIn(min = 80.dp)` | 由固定 64dp 改为 **min 80dp** |
 
 实测（截图）：底栏 4 项、设置页出现「关于云析 → 查看」、点开后顶栏变「← 关于」且底栏仍停在设置。
+
+#### 第二十二阶段：手机形态窗口 + 免转存下载
+
+- **窗口改成手机比例（约 9:19.5）**：先取满可用高度，再按比例反推宽度（1080p 上约 300×648dp），
+  不再用保存的宽扁尺寸；窄屏下提取码输入框改 `weight(1f)`、设置页长输入框改 `fillMaxWidth()`，避免溢出
+- **免转存下载**：`ResolveController.getDownloadFor` 改为优先 `getShareDownloadLinkWithoutSave`
+  （夸克覆写：不建临时目录、不转存、不撞去重），未登录时走 `getGuestShareDownloadLink`（夸克/UC），
+  并把游客链路下发的 `guestCookie` 带进下载请求
+- 顺带把此前遗留的 5 个老平台解析仓库（夸克/UC/百度/139/123）**同步为上游 v1.3.1 版本**——
+  它们的免转存/游客取链实现本来就在上游，之前是桌面旧实现，所以功能缺失
+
+实测：夸克 `getShareDownloadLinkWithoutSave` 实现内**不含任何** transferFile/ensureTempDir 调用；
+手机比例窗口截图确认布局不溢出。

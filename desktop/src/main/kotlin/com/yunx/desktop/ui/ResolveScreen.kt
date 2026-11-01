@@ -161,7 +161,8 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 OutlinedTextField(
                     value = pwd,
                     onValueChange = { pwd = it },
-                    modifier = Modifier.width(200.dp),
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
                     label = { Text("提取码（可选）") },
                 )
                 Spacer(Modifier.width(12.dp))

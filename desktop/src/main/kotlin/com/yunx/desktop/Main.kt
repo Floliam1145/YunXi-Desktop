@@ -175,16 +175,20 @@ private fun loadAppIcon(): ImageBitmap? {
 }
 
 /** 记忆的窗口尺寸；若超过当前屏幕可用尺寸（如高 DPI 小屏、或分辨率被改小）则按屏幕收敛，避免窗口超出屏幕。 */
+/** 手机比例（约 9:19.5）：宽度固定成手机宽度，高度按比例推算 */
+private const val PHONE_ASPECT = 19.5f / 9f
+
 @Composable
 private fun initialWindowSize(settings: SettingsStore): DpSize {
     val density = LocalDensity.current.density
     val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
     val maxWidth = (screen.width / density * 0.92f).toInt()
-    val maxHeight = (screen.height / density * 0.90f).toInt()
-    return DpSize(
-        settings.windowWidth.coerceAtMost(maxWidth).dp,
-        settings.windowHeight.coerceAtMost(maxHeight).dp,
-    )
+    val maxHeight = (screen.height / density * 0.92f).toInt()
+    // 手机形态：先用满可用高度，再按 9:19.5 反推宽度（1080p 屏约 300×648dp），
+    // 避免"宽度固定但高度被屏幕裁掉"导致比例变成方屏
+    val height = maxHeight.coerceAtMost(960)
+    val width = (height / PHONE_ASPECT).toInt().coerceIn(300, maxWidth)
+    return DpSize(width.dp, height.dp)
 }
 
 /** 与手机版 MainTab 一致：4 个 Tab（解析 / 账号 / 下载 / 设置），「关于」是覆盖页而不是 Tab */

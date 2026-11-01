@@ -218,7 +218,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         ) {
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             androidx.compose.foundation.layout.FlowRow(
-                Modifier.width(420.dp),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -234,7 +234,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         SettingsRow(title = videoPlatform.displayName + " Cookie", subtitle = videoPlatform.loginBenefit.ifBlank { "粘贴该平台的登录 Cookie" }) {
             OutlinedTextField(
                 value = videoCookie, onValueChange = { videoCookie = it },
-                modifier = Modifier.width(260.dp), singleLine = true,
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Cookie（可留空）") },
             )
             Spacer(Modifier.width(8.dp))
@@ -263,7 +263,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         ) {
             OutlinedTextField(
                 value = ghToken, onValueChange = { ghToken = it },
-                modifier = Modifier.width(300.dp), singleLine = true,
+                modifier = Modifier.fillMaxWidth(), singleLine = true,
                 label = { Text("Personal Access Token（可留空）") },
             )
             Spacer(Modifier.width(8.dp))

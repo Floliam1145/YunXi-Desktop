@@ -194,8 +194,16 @@ class ResolveController(private val login: DriveLogin) {
         downloading = true
         return try {
             val cookie = credentialOrEmpty(s.platform)
-            val link = r.getShareDownloadLink(s.session, file, cookie).getOrThrow()
-            val (url, headers) = finalUrlAndHeaders(s.platform, link, cookie)
+            // 免转存优先：不把文件转存进用户网盘（少一次建目录/转存/轮询，也不留临时目录）；
+            // 未登录时尝试游客取链（夸克/UC 支持），其余平台会给出"请先登录"的明确提示。
+            val link = if (cookie.isNotBlank()) {
+                r.getShareDownloadLinkWithoutSave(s.session, file, cookie).getOrThrow()
+            } else {
+                r.getGuestShareDownloadLink(s.session, file).getOrThrow()
+            }
+            // 游客取链会下发临时 Cookie，下载必须带上（夸克缺它 412、UC 缺它 403）
+            val effectiveCookie = link.guestCookie.takeIf { it.isNotBlank() } ?: cookie
+            val (url, headers) = finalUrlAndHeaders(s.platform, link, effectiveCookie)
             val cleanup: suspend () -> Unit = {
                 link.cleanupDirFid?.let { fid -> runCatching { r.cleanupTempDir(fid, cookie) } }
             }
