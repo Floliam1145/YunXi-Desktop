@@ -72,6 +72,10 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 
 fun main() = application {
     val services = remember { AppServices() }
@@ -249,24 +253,7 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
             modifier = Modifier.nestedScroll(scrollConnection),
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = { FlexibleTitleBar(title = tab.label, collapsed = collapsed) },
-            bottomBar = {
-                NavigationBar {
-                    Tab.entries.forEach { t ->
-                        NavigationBarItem(
-                            selected = t == tab,
-                            onClick = { tab = t },
-                            icon = {
-                                Icon(
-                                    imageVector = t.icon,
-                                    contentDescription = t.label,
-                                    modifier = Modifier.size(22.dp),
-                                )
-                            },
-                            label = { Text(t.label, style = MaterialTheme.typography.labelSmall) },
-                        )
-                    }
-                }
-            },
+            bottomBar = { YunxNavBar(current = tab, onSelect = { tab = it }) },
         ) { pad ->
             Surface(
                 Modifier
@@ -347,6 +334,65 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
                 fontSize = size.sp,
                 modifier = Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(bottom = 12.dp),
             )
+        }
+    }
+}
+
+/**
+ * 手机版 `ShortNavigationBar` 的桌面替代：64dp 矮栏 + 弹簧展开的胶囊指示器（选中项宽、其余窄），
+ * 选中态用 secondaryContainer 铺底并让图标/文字换成 onSecondaryContainer。
+ */
+@Composable
+private fun YunxNavBar(current: Tab, onSelect: (Tab) -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
+        androidx.compose.foundation.layout.Row(
+            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        ) {
+            Tab.entries.forEach { entry ->
+                val selected = entry == current
+                val pillWidth by animateDpAsState(
+                    targetValue = if (selected) 56.dp else 40.dp,
+                    animationSpec = androidx.compose.animation.core.spring(
+                        stiffness = 800f,
+                        dampingRatio = 0.7f,
+                    ),
+                    label = "navPill",
+                )
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onSelect(entry) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
+                ) {
+                    androidx.compose.foundation.layout.Box(
+                        modifier = Modifier
+                            .height(30.dp)
+                            .width(pillWidth)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                else androidx.compose.ui.graphics.Color.Transparent
+                            ),
+                        contentAlignment = androidx.compose.ui.Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = entry.icon,
+                            contentDescription = entry.label,
+                            tint = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                   else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Text(
+                        text = entry.label,
+                        fontSize = 11.sp,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }

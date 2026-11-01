@@ -190,3 +190,13 @@
   不播高度动画（实测两次，挂 Scaffold 与内容层都无效）
 
 实测（截图对比）：网盘页下滚后标题由 26sp 收到 17sp、栏高 108→64dp；上滚恢复展开态。
+
+#### 第十二阶段：自实现底栏（ShortNavigationBar 替代）
+
+- `YunxNavBar`：64dp 矮栏（官方 `NavigationBar` 是 80dp），选中项用**弹性胶囊**（宽 56dp、未选中 40dp，
+  `spring(800, 0.7)`），胶囊铺 `secondaryContainer` 并让图标换成 `onSecondaryContainer`；
+  标签常显、字号 11sp
+- 点击切换时胶囊在两项间弹性移动，与手机版 `ShortNavigationBar` 的手感一致
+
+实测（截图）：底栏高度与胶囊形状符合预期；点「下载」后胶囊移动到该项，页面同步切换；
+已完成图片任务显示「预览」按钮。
