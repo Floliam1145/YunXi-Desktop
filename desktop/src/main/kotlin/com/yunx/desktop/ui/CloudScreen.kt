@@ -379,6 +379,9 @@ private fun LoginDialog(
     var mobile by remember(drive) { mutableStateOf("") }
     var smsCode by remember(drive) { mutableStateOf("") }
     var smsMode by remember(drive) { mutableStateOf(false) }
+    // 支持账号密码的平台：光鸭 / 蓝奏 / 优享蓝奏（优享只有密码登录）
+    val passwordCapable = drive == DriveId.GUANGYA || drive == DriveId.LANZOU || drive == DriveId.ILANZOU
+    var passwordMode by remember(drive) { mutableStateOf(drive == DriveId.ILANZOU) }
     var busy by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
     val smsActive = drive == DriveId.XUNLEI && smsMode
@@ -394,6 +397,17 @@ private fun LoginDialog(
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+                if (passwordCapable) {
+                    Row {
+                        TextButton(onClick = { passwordMode = true; localError = null }) {
+                            Text(if (passwordMode) "✓ 账号密码" else "账号密码")
+                        }
+                        TextButton(onClick = { passwordMode = false; localError = null }) {
+                            Text(if (!passwordMode) "✓ Cookie / Token" else "Cookie / Token")
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                }
                 Text(drive.loginHint, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(10.dp))
@@ -405,6 +419,17 @@ private fun LoginDialog(
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(value = smsCode, onValueChange = { smsCode = it },
                         modifier = Modifier.fillMaxWidth(), label = { Text("短信验证码") })
+                } else if (passwordMode) {
+                    OutlinedTextField(
+                        value = field1, onValueChange = { field1 = it }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("账号（手机号 / 邮箱）") }, singleLine = true,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedTextField(
+                        value = field2, onValueChange = { field2 = it }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("密码") }, singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    )
                 } else {
                     OutlinedTextField(
                         value = field1, onValueChange = { field1 = it }, modifier = Modifier.fillMaxWidth(),
@@ -431,11 +456,15 @@ private fun LoginDialog(
                 ) { Text("验证并登录") }
             } else {
                 Button(
-                    enabled = field1.isNotBlank() && !busy,
+                    enabled = (if (passwordMode) field1.isNotBlank() && field2.isNotBlank() else field1.isNotBlank()) && !busy,
                     onClick = {
                         busy = true; localError = null
-                        val values = if (drive == DriveId.XUNLEI) mapOf("access" to field1, "refresh" to field2)
-                                     else mapOf("raw" to field1)
+                        val values = when {
+                            smsActive -> mapOf("raw" to field1)
+                            drive == DriveId.XUNLEI -> mapOf("access" to field1, "refresh" to field2)
+                            passwordMode -> mapOf("account" to field1, "password" to field2)
+                            else -> mapOf("raw" to field1)
+                        }
                         onSave(values)
                     },
                 ) { Text("验证并登录") }

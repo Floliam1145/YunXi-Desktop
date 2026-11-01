@@ -32,6 +32,7 @@ enum class DriveId(val label: String, val loginHint: String) {
     PAN115("115网盘", "粘贴 115 网盘 Cookie（需含 UID/CID/KID/SEID）"),
     GUANGYA("光鸭云盘", "粘贴光鸭云盘 Cookie 或 access_token"),
     LANZOU("蓝奏云", "蓝奏云分享多为公开链接，无需登录即可解析"),
+    ILANZOU("蓝奏云优享版", "需账号密码登录（优享版分享必须登录态）"),
 }
 
 /** 账号记录（六平台统一结构） */
@@ -268,17 +269,81 @@ class DriveLogin(private val store: DriveAccountStore) {
         return LoginOutcome(true, "蓝奏云已保存凭证")
     }
 
-    suspend fun save(id: String, values: Map<String, String>): LoginOutcome = when (id) {
-        DriveId.QUARK.name -> saveQuark(values["raw"].orEmpty())
-        DriveId.UC.name -> saveUC(values["raw"].orEmpty())
-        DriveId.BAIDU.name -> saveBaidu(values["raw"].orEmpty())
-        DriveId.C139.name -> saveC139(values["raw"].orEmpty())
-        DriveId.PAN123.name -> savePan123(values["raw"].orEmpty())
-        DriveId.XUNLEI.name -> saveXunleiTokens(values["access"].orEmpty(), values["refresh"].orEmpty())
-        DriveId.PAN115.name -> savePan115(values["raw"].orEmpty())
-        DriveId.GUANGYA.name -> saveGuangYa(values["raw"].orEmpty())
-        DriveId.LANZOU.name -> saveLanzou(values["raw"].orEmpty())
-        else -> LoginOutcome(false, "未知平台")
+    /** 光鸭：账号密码登录（signIn → fetchAccountInfo），device 用于风控指纹 */
+    suspend fun saveGuangYaPassword(account: String, password: String): LoginOutcome {
+        if (account.isBlank() || password.isBlank()) return LoginOutcome(false, "请填写账号与密码")
+        val api = com.yunx.app.data.network.GuangYaApi()
+        val deviceId = com.yunx.app.data.network.GuangYaConstants.newDeviceId()
+        val device = com.yunx.app.data.network.GuangYaDevice(
+            deviceId = deviceId,
+            deviceSign = com.yunx.app.data.network.GuangYaConstants.newDeviceSign(deviceId),
+        )
+        val tokens = runCatching { api.signIn(account.trim(), password, device) }.getOrElse {
+            return LoginOutcome(false, "光鸭登录失败：" + (it.message ?: "账号或密码不正确"))
+        }
+        val info = runCatching { api.fetchAccountInfo(tokens.accessToken, device) }.getOrNull()
+        val nickname = info?.nickname?.takeIf { it.isNotBlank() } ?: account.trim()
+        store.set(
+            DriveAccount(
+                id = "GUANGYA", platform = DriveId.GUANGYA.name, nickname = nickname,
+                accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, deviceId = deviceId,
+            )
+        )
+        return LoginOutcome(true, "光鸭云盘登录成功：" + nickname)
     }
+
+    /** 蓝奏云：账号密码登录换 Cookie */
+    suspend fun saveLanzouPassword(account: String, password: String): LoginOutcome {
+        if (account.isBlank() || password.isBlank()) return LoginOutcome(false, "请填写账号与密码（公开分享无需登录）")
+        val cookie = runCatching { com.yunx.app.data.network.LanzouApi().login(account.trim(), password) }.getOrElse {
+            return LoginOutcome(false, "蓝奏登录失败：" + (it.message ?: "账号或密码不正确"))
+        }
+        store.set(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = account.trim(), cookie = cookie))
+        return LoginOutcome(true, "蓝奏云登录成功：" + account.trim())
+    }
+
+    /** 蓝奏云优享版：账号密码登录（uuid 复用，避免被当成新设备） */
+    suspend fun saveILanzouPassword(account: String, password: String): LoginOutcome {
+        if (account.isBlank() || password.isBlank()) return LoginOutcome(false, "请填写账号与密码")
+        val repo = com.yunx.app.data.repository.ILanzouAccountRepository()
+        val entity = runCatching { repo.login(account.trim(), password) }.getOrElse {
+            return LoginOutcome(false, "优享蓝奏登录失败：" + (it.message ?: "账号或密码不正确"))
+        }
+        store.set(
+            DriveAccount(
+                id = "ILANZOU", platform = DriveId.ILANZOU.name,
+                nickname = entity.nickname.takeIf { it.isNotBlank() } ?: account.trim(),
+                accessToken = entity.appToken, deviceId = entity.uuid,
+            )
+        )
+        return LoginOutcome(true, "优享蓝奏登录成功：" + (entity.nickname.ifBlank { account.trim() }))
+    }
+
+    suspend fun save(id: String, values: Map<String, String>): LoginOutcome {
+        val account = values["account"].orEmpty()
+        val password = values["password"].orEmpty()
+        if (account.isNotBlank() && password.isNotBlank()) {
+            return when (id) {
+                    DriveId.GUANGYA.name -> saveGuangYaPassword(account, password)
+                DriveId.LANZOU.name -> saveLanzouPassword(account, password)
+                DriveId.ILANZOU.name -> saveILanzouPassword(account, password)
+                else -> LoginOutcome(false, "该平台暂不支持账号密码登录，请粘贴 Cookie / Token")
+            }
+        }
+        return when (id) {
+            DriveId.QUARK.name -> saveQuark(values["raw"].orEmpty())
+            DriveId.UC.name -> saveUC(values["raw"].orEmpty())
+            DriveId.BAIDU.name -> saveBaidu(values["raw"].orEmpty())
+            DriveId.C139.name -> saveC139(values["raw"].orEmpty())
+            DriveId.PAN123.name -> savePan123(values["raw"].orEmpty())
+            DriveId.XUNLEI.name -> saveXunleiTokens(values["access"].orEmpty(), values["refresh"].orEmpty())
+            DriveId.PAN115.name -> savePan115(values["raw"].orEmpty())
+        DriveId.GUANGYA.name -> saveGuangYa(values["raw"].orEmpty())
+            DriveId.LANZOU.name -> saveLanzou(values["raw"].orEmpty())
+            DriveId.ILANZOU.name -> LoginOutcome(false, "优享蓝奏请用「账号密码」方式登录")
+            else -> LoginOutcome(false, "未知平台")
+        }
+    }
+
     fun logout(id: String) = store.remove(id)
 }

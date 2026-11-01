@@ -220,6 +220,7 @@ class CloudDriveController(
         DriveId.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
         DriveId.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
         DriveId.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
+        DriveId.ILANZOU -> login.account("ILANZOU")?.accessToken.orEmpty()
     }
 
     private fun xunleiCreds(): Triple<String, String, String>? {
@@ -301,6 +302,7 @@ class CloudDriveController(
         DriveId.PAN115 -> DownloadPlatform.PAN115
         DriveId.GUANGYA -> DownloadPlatform.GUANGYA
         DriveId.LANZOU -> DownloadPlatform.LANZOU
+        DriveId.ILANZOU -> DownloadPlatform.ILANZOU
     }
 
     /** 递归收集目录下所有文件（保持目录结构），depth 上限 12 层 */

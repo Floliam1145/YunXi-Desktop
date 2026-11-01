@@ -112,3 +112,15 @@
 优享蓝奏账号层为后续 `*AccountRepository` 改写提供了可复制模板。
 
 **未完成**：GitHub 在桌面 UI 的浏览/下载入口、其余平台账号仓库、密码登录对话框（账号+密码双字段）。
+
+#### 第五阶段：账号密码登录
+
+- `DriveLogin` 新增 `saveGuangYaPassword`（`signIn` → `fetchAccountInfo`，device 指纹随账号保存）、
+  `saveLanzouPassword`（`login` 换 Cookie）、`saveILanzouPassword`（`ILanzouAccountRepository.login`）
+- `save(id, values)` 支持 `account/password` 直通，未知平台给出明确提示而不是静默失败
+- 桌面 `DriveId` 增加 `ILANZOU`（蓝奏云优享版），网盘页显示其卡片
+- 登录对话框新增「账号密码 / Cookie·Token」切换（光鸭、蓝奏、优享蓝奏），密码框用
+  `PasswordVisualTransformation` 遮罩；优享蓝奏默认进入账号密码模式
+
+实测（截图）：网盘页出现 115 / 光鸭 / 蓝奏 / 优享蓝奏 四张卡片；点「登录」出现模式切换，
+切到账号密码后显示账号/密码两栏，未填满时「验证并登录」保持禁用。
