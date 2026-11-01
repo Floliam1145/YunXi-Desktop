@@ -44,7 +44,7 @@ class UploadController(private val login: DriveLogin) {
 
     /** 哪些网盘已接入上传（与上游 `*Api.upload` 同步） */
     fun supports(drive: DriveId): Boolean = when (drive) {
-        DriveId.PAN115, DriveId.GUANGYA, DriveId.BAIDU -> true
+        DriveId.PAN115, DriveId.GUANGYA, DriveId.BAIDU, DriveId.LANZOU, DriveId.ILANZOU -> true
         else -> false
     }
 
@@ -83,6 +83,29 @@ class UploadController(private val login: DriveLogin) {
                 DriveId.PAN115 -> Pan115Api().upload(io, source, dirToken.ifBlank { "0" }, cookie)
                 DriveId.GUANGYA -> GuangYaApi().upload(io, source, dirToken.ifBlank { "0" }, cookie)
                 DriveId.BAIDU -> BaiduApi().upload(io, source, dirToken, cookie)
+                DriveId.LANZOU -> {
+                    val api = com.yunx.app.data.network.LanzouApi()
+                    val params = api.fetchLoginParams(cookie)
+                        ?: throw IllegalStateException("获取蓝奏登录参数失败，请重新登录")
+                    api.upload(
+                        io = io,
+                        file = source,
+                        parentFolderId = dirToken.ifBlank { com.yunx.app.data.network.LanzouConstants.ROOT_FOLDER_ID },
+                        cookie = cookie,
+                        uid = params.uid,
+                        vei = params.vei,
+                    )
+                }
+                DriveId.ILANZOU -> {
+                    val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+                    com.yunx.app.data.network.ILanzouApi().upload(
+                        io = io,
+                        file = source,
+                        folderId = dirToken.ifBlank { com.yunx.app.data.network.ILanzouConstants.ROOT_FOLDER_ID },
+                        appToken = acc.accessToken,
+                        uuid = acc.deviceId,
+                    )
+                }
                 else -> error("unsupported")
             }
             item.done = true
@@ -100,6 +123,8 @@ class UploadController(private val login: DriveLogin) {
         DriveId.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
         DriveId.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
         DriveId.BAIDU -> login.account("BAIDU")?.cookie.orEmpty()
+        DriveId.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
+        DriveId.ILANZOU -> login.account("ILANZOU")?.accessToken.orEmpty()
         else -> ""
     }
 

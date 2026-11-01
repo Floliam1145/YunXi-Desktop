@@ -211,3 +211,16 @@
 ⚠️ 未能实测：**你的夸克/百度账号里没有带缩略图的图片文件**（根目录与下钻的子目录都是文件夹或视频，
 `withThumb=0`）。组件与解码链路已就绪（与已验证的预览功能同一条 OkHttp+ImageIO 路径），
 你往网盘放一张图片就能直接看到效果。
+
+#### 第十四阶段：蓝奏 / 优享蓝奏 个人盘与上传
+
+- 蓝奏个人盘：列表 `LanzouApi.listCloudFiles(cookie, uid, vei, folderId)`，
+  uid/vei 由 `fetchLoginParams(cookie)` 取一次后按 cookie 缓存；根目录 `ROOT_FOLDER_ID = "-1"`；
+  直链走 `getPersonalDownloadLink(...)`（内部会先建临时分享再解析落地页），下载带节点 Referer
+- 优享蓝奏：列表 `ILanzouApi.listFiles(appToken, uuid, folderId)`（根 `"0"`）；
+  直链 `getDownloadLink(appToken, uuid, fileId, userId)`，userId 从桌面 `ILanzouAccountRepository` 取
+- 上传：`UploadController` 扩到 5 个平台（115 / 光鸭 / 百度 / 蓝奏 / 优享蓝奏），
+  蓝奏上传同样需要 uid/vei，优享需要 appToken + uuid
+
+至此 **9 个平台的个人盘浏览**（夸克/UC/百度/139/123/115/光鸭/蓝奏/优享）全部接通，
+其中 5 个支持上传。

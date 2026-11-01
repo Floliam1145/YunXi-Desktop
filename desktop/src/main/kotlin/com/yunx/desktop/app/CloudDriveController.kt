@@ -252,8 +252,26 @@ class CloudDriveController(
             if (cookie.isBlank()) throw IllegalStateException("请先登录光鸭云盘")
             com.yunx.app.data.network.GuangYaApi().listCloudFiles(cookie, dirToken.ifBlank { "0" })
         }
-        // 蓝奏：个人盘需 cookie + uid/vei 参数，留待后续
-        else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
+        // 蓝奏：列表接口要 cookie + uid/vei（从个人盘首页取一次，按 cookie 缓存）
+        DriveId.LANZOU -> {
+            if (cookie.isBlank()) throw IllegalStateException("请先登录蓝奏云")
+            val params = lanzouParams(cookie) ?: throw IllegalStateException("获取蓝奏登录参数失败，请重新登录")
+            com.yunx.app.data.network.LanzouApi().listCloudFiles(
+                cookie = cookie,
+                uid = params.uid,
+                vei = params.vei,
+                folderId = dirToken.ifBlank { com.yunx.app.data.network.LanzouConstants.ROOT_FOLDER_ID },
+            )
+        }
+        // 优享蓝奏：appToken + uuid
+        DriveId.ILANZOU -> {
+            val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+            com.yunx.app.data.network.ILanzouApi().listFiles(
+                appToken = acc.accessToken,
+                uuid = acc.deviceId,
+                folderId = dirToken.ifBlank { com.yunx.app.data.network.ILanzouConstants.ROOT_FOLDER_ID },
+            )
+        }
     }
 
     /** 取下载直链返回 (url, headers) */
@@ -320,7 +338,48 @@ class CloudDriveController(
                 "Referer" to com.yunx.app.data.network.GuangYaConstants.DOWNLOAD_REFERER,
             )
         }
+        // 蓝奏：节点要求 Referer 为节点 origin
+        DriveId.LANZOU -> {
+            val params = lanzouParams(cookie) ?: throw IllegalStateException("获取蓝奏登录参数失败")
+            val link = com.yunx.app.data.network.LanzouApi()
+                .getPersonalDownloadLink(
+                    cookie = cookie,
+                    uid = params.uid,
+                    vei = params.vei,
+                    fileId = file.fid,
+                    fileName = file.fname,
+                )
+            val origin = runCatching { java.net.URI(link.downloadUrl) }.getOrNull()
+                ?.let { it.scheme + "://" + it.host } ?: com.yunx.app.data.network.LanzouConstants.ORIGIN
+            link.downloadUrl to mapOf(
+                "User-Agent" to com.yunx.app.data.network.LanzouConstants.WEB_UA,
+                "Referer" to origin,
+            )
+        }
+        // 优享蓝奏：CDN 直链只看 UA/Referer/Origin
+        DriveId.ILANZOU -> {
+            val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+            val userId = com.yunx.app.data.repository.ILanzouAccountRepository().getAccount()?.userId.orEmpty()
+            val link = com.yunx.app.data.network.ILanzouApi()
+                .getDownloadLink(acc.accessToken, acc.deviceId, file.fid, userId)
+                ?: throw IllegalStateException("获取下载链接失败")
+            link.downloadUrl to mapOf(
+                "User-Agent" to com.yunx.app.data.network.ILanzouConstants.WEB_UA,
+                "Referer" to com.yunx.app.data.network.ILanzouConstants.DOWNLOAD_REFERER,
+                "Origin" to com.yunx.app.data.network.ILanzouConstants.WEB_SITE,
+            )
+        }
         else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
+    }
+
+    /** 蓝奏的 uid/vei 每次都要带，按 cookie 缓存一份 */
+    private val lanzouParamCache = mutableMapOf<String, com.yunx.app.data.network.LanzouLoginParams>()
+
+    private suspend fun lanzouParams(cookie: String): com.yunx.app.data.network.LanzouLoginParams? {
+        lanzouParamCache[cookie]?.let { return it }
+        val p = com.yunx.app.data.network.LanzouApi().fetchLoginParams(cookie) ?: return null
+        lanzouParamCache[cookie] = p
+        return p
     }
 
     private fun platformTag(p: DriveId): String = when (p) {
