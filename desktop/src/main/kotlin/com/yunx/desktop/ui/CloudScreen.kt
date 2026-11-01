@@ -173,6 +173,9 @@ private fun PlatformCard(
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // 图标与标题同排（手机版也是这个排布）
+                PlatformLogo(PlatformLogos.keyOfDrive(drive.name), size = 30.dp)
+                Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(drive.label, style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(2.dp))

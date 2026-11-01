@@ -454,7 +454,14 @@ private fun PlatformChip(p: SharePlatform) {
         else -> "其他"
     }
     Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
-        Text(label, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        Row(
+            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlatformLogo(com.yunx.desktop.ui.PlatformLogos.keyOfDrive(p.name), size = 14.dp)
+            Spacer(Modifier.width(6.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
