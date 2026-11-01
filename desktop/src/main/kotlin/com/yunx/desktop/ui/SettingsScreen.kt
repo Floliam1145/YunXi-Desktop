@@ -69,6 +69,7 @@ import javax.swing.JFileChooser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.LaunchedEffect
 
 @Composable
 fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
@@ -169,6 +170,56 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
         }
 
         // ---------------- 启动与托盘 ----------------
+        SectionLabel("视频平台")
+        var videoPlatform by remember { mutableStateOf(com.yunx.app.data.network.video.VideoPlatform.BILIBILI) }
+        var videoCookie by remember { mutableStateOf("") }
+        val videoRepo = remember { com.yunx.app.data.repository.VideoAccountRepository() }
+        LaunchedEffect(videoPlatform) {
+            videoCookie = videoRepo.activeCookie(videoPlatform)
+        }
+        SettingsRow(
+            title = "视频解析登录（可选）",
+            subtitle = "抖音 / B站 / 小红书等需要登录才给高清；不填走匿名解析",
+        ) {
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.width(420.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                com.yunx.app.data.network.video.VideoPlatform.entries.forEach { vp ->
+                    FilterChip(
+                        selected = vp == videoPlatform,
+                        onClick = { videoPlatform = vp },
+                        label = { Text(vp.displayName, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
+            }
+        }
+        SettingsRow(title = videoPlatform.displayName + " Cookie", subtitle = videoPlatform.loginBenefit.ifBlank { "粘贴该平台的登录 Cookie" }) {
+            OutlinedTextField(
+                value = videoCookie, onValueChange = { videoCookie = it },
+                modifier = Modifier.width(260.dp), singleLine = true,
+                label = { Text("Cookie（可留空）") },
+            )
+            Spacer(Modifier.width(8.dp))
+            Button(onClick = {
+                scope.launch {
+                    val saved = videoRepo.save(videoPlatform, videoCookie)
+                    snackbar.showSnackbar(if (saved == null) "已清除 " + videoPlatform.displayName + " Cookie"
+                                          else videoPlatform.displayName + " Cookie 已保存")
+                }
+            }) { Text("保存") }
+            Spacer(Modifier.width(6.dp))
+            TextButton(onClick = {
+                scope.launch {
+                    videoRepo.removeAll(videoPlatform)
+                    videoCookie = ""
+                    snackbar.showSnackbar("已清除 " + videoPlatform.displayName + " Cookie")
+                }
+            }) { Text("清除") }
+        }
+
         SectionLabel("GitHub")
         var ghToken by remember { mutableStateOf(com.yunx.app.data.network.GitHubTokenStore.getToken().orEmpty()) }
         SettingsRow(
