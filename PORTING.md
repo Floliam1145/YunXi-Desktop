@@ -157,3 +157,17 @@
 - `CloudDriveController` 接入 **115**（`Pan115Api.listFiles` / `getDownloadLink`）与
   **光鸭**（`listCloudFiles` / `getDownloadLink`）的个人盘浏览与直链下载；蓝奏个人盘需
   cookie + uid/vei，留待后续
+
+#### 第九阶段：上传功能（115 / 光鸭 / 百度）
+
+- 新增 `UploadController`：AWT `FileDialog` 多选本地文件 → `UploadSource.from(file)` →
+  `UploadIo`（区间读 + MD5/SHA 分片 + 进度回调）→ 调对应平台的 `*Api.upload(...)`
+- 网盘浏览工具栏新增「上传」按钮（仅对已接入上传且已登录的平台显示），旁边显示每条上传的
+  进度百分比 / 完成 / 失败原因，并提供「清除已完成」
+- 支持平台：115（`Pan115Api.upload`）、光鸭（`GuangYaApi.upload`）、百度（`BaiduApi.upload`）；
+  蓝奏/优享蓝奏的上传需要额外 uid/vei 参数，留待后续
+
+实测：
+- 本地半程（探针）：3 MB 文件 → `UploadSource` → MD5 + 256KB 分片 MD5 计算正确、**52 次进度回调**、区间读正常
+- UI：百度（已登录）浏览页工具栏出现「上传」按钮（截图）；**未做真实上传**——那会把文件写进你的网盘，
+  需要你确认后再测

@@ -236,6 +236,18 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         TextButton(onClick = { cloud.back() }, enabled = cloud.path.isNotEmpty() && cloud.operating.not()) { Text("↑ 上一级") }
         TextButton(onClick = { cloud.refresh() }, enabled = cloud.operating.not()) { Text("刷新") }
+        // 上传（已接入 115 / 光鸭 / 百度）：选本地文件传到当前目录
+        val driveId = cloud.platform
+        if (driveId != null && services.upload.supports(driveId)) {
+            TextButton(
+                onClick = {
+                    val dirToken = cloud.path.lastOrNull()?.dirToken.orEmpty()
+                    services.upload.pickAndUpload(driveId, dirToken) { m ->
+                        scope.launch { snackbar.showSnackbar(m) }
+                    }
+                },
+            ) { Text("上传") }
+        }
         Spacer(Modifier.width(4.dp))
         val crumb = cloud.path
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Start, verticalAlignment = Alignment.CenterVertically) {
@@ -245,6 +257,27 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
                 TextButton(onClick = { cloud.navigateToLevel(i + 1) }) { Text(seg.name, maxLines = 1) }
             }
         }
+    }
+    // 上传进度
+    if (services.upload.items.isNotEmpty()) {
+        services.upload.items.toList().forEach { item ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(item.name, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                val pct = if (item.size > 0) (item.sent * 100 / item.size).toInt() else 0
+                Text(
+                    when {
+                        item.error != null -> "失败：" + item.error!!
+                        item.done -> "完成"
+                        else -> pct.toString() + "%"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (item.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+        }
+        TextButton(onClick = { services.upload.clearFinished() }) { Text("清除已完成") }
+        Spacer(Modifier.height(4.dp))
     }
     Spacer(Modifier.height(6.dp))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

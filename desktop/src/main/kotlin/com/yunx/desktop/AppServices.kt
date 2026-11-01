@@ -61,6 +61,9 @@ class AppServices {
     val login = DriveLogin(accountStore)
     /** 网页登录识别到登录态后的「是否保存」确认闸门（UI 弹框，登录线程等待结果） */
     val loginConfirm = com.yunx.desktop.app.LoginConfirmGate()
+
+    /** 上传控制器（115 / 光鸭 / 百度） */
+    val upload: com.yunx.desktop.app.UploadController by lazy { com.yunx.desktop.app.UploadController(login) }
     val resolver = ResolveController(login)
     val cloud = CloudDriveController(login) { url, name, headers, size, platform ->
         downloadManager.enqueue(url, name, headers, size, platform)
