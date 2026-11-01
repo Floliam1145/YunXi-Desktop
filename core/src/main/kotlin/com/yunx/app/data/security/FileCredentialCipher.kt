@@ -12,12 +12,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-interface CredentialCipher {
-    fun encrypt(plaintext: String, purpose: String): String
-    fun decrypt(stored: String, purpose: String): String
-    fun isEncrypted(stored: String): Boolean
-}
-
 /** AES-256-GCM envelope encryption; key persisted in [keyFile] (created on first use). */
 class FileCredentialCipher(keyFile: File) : CredentialCipher {
 

@@ -60,3 +60,25 @@
 | 下载引擎（DownloadService/磁力/动态照片） | **部分不适用**：服务与磁力为 Android 形态；桌面沿用自有 DownloadManager + ChunkDownloader |
 
 **当前桌面版基线：6ac95bd（业务层）+ 648a16d 的 DownloadFileNames。**
+
+### 2026-11 全面同步 第一阶段（业务层 + 桌面平台层）
+
+上游 v1.3.1（648a16d）业务层已并入 core，并新增桌面平台层替代 Android 依赖：
+
+| 已并入 | 桌面适配要点 |
+| --- | --- |
+| `data/network/**`（54 个文件：115 / 光鸭 / 蓝奏 / 优享蓝奏 / StarSea / GitHub + 既有平台 API 更新） | 纯 OkHttp/JSON，基本原样；`XunleiWebCredential` 去掉 WebView 客户端提示，`isTrustedUrl` 改用 `java.net.URI` |
+| `data/network/video/**`（13 个解析器） | `HeadlessWebView` 提供同签名桌面实现：暂返回 null + 记诊断日志，调用方降级提示（待接 CDP） |
+| `data/upload/**`（UploadIo / UploadSource / UploadSigning） | `Uri + ContentResolver` → `java.io.File` + `RandomAccessFile` 区间读 |
+| `data/security/CredentialCipher` | 与桌面 `FileCredentialCipher`（AES-GCM 密钥文件）合并，接口恢复 public 供跨模块使用 |
+| `data/prefs/SettingsRepository` + `LinkOpenTarget` | SharedPreferences → `AppEnv.prefs`（JSON 键值，带类型化 API） |
+| `util/DiagnosticLog` | 目录改为 `dataDir/logs`；`android.os.Process.myPid()` → `ProcessHandle` |
+| `util/DownloadFileNames` | 原样并入 + 接入 `DesktopSaver`（上一轮完成） |
+
+新增：`platform/AppEnv.kt`（数据目录 + `Prefs` 键值存储），统一替代 `Context`。
+
+**尚未移植（第三阶段起）**：`*AccountRepository`（Room DAO → 桌面 JSON）、`AccountDirectory`、
+`*ResolveRepository`（115/光鸭/蓝奏/优享/GitHub）、`XunleiAccountRepository`、
+上传 UI/缩略图/在线预览、`HeadlessWebView` 的 CDP 实现、以及 UI 与手机版逐页对齐。
+
+验证：`:core:test` 21 用例全绿；`:desktop:compileKotlin` 通过；应用启动与「网盘」页冒烟正常。

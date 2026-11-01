@@ -133,7 +133,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         if (!QuarkConstants.isValidCookie(cookie)) return LoginOutcome(false, "Cookie 格式不完整（需含有效登录字段）")
         val nickname = quarkApi.fetchNickname(cookie) ?: "夸克用户"
         store.set(DriveAccount(id = "QUARK", platform = DriveId.QUARK.name, nickname = nickname, cookie = cookie))
-        quarkApi.cookieSink = { merged ->
+        quarkApi.cookieSink = { merged, _ ->
             store.account("QUARK")?.let { if (it.cookie != merged) store.set(it.copy(cookie = merged)) }
         }
         return LoginOutcome(true, "夸克登录成功：" + nickname)

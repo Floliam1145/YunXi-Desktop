@@ -19,10 +19,13 @@
 package com.yunx.app.data.network
 
 import com.yunx.app.data.network.model.DownloadLink
+import com.yunx.app.data.network.model.FileThumbnail
 import com.yunx.app.data.network.model.QuotaInfo
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.app.data.network.model.ShareInfo
 import com.yunx.app.data.network.model.ShareToken
+import com.yunx.app.data.upload.UploadIo
+import com.yunx.app.data.upload.UploadSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -81,8 +84,20 @@ class QuarkApi(
     /**
      * Cookie 回写接收器（推荐由 QuarkAccountRepository 注入并落库）：
      * 每次响应把 Set-Cookie 合并后的最新 Cookie 回调，保持 __puus/__pus 始终新鲜。
+     *
+     * ★ 回调同时带上「本次请求用的那份 Cookie」：多账号下载（实验性）会用**别的账号**取链，
+     *   只有按请求 Cookie 找到对应那一行回写，才不会把别的账号的 __puus 混进主账号那一行。
      */
-    var cookieSink: ((String) -> Unit)? = null
+    var cookieSink: ((merged: String, requestCookie: String) -> Unit)? = null
+
+    /**
+     * 游客态令牌 `__pugs`（未登录访问分享时由响应 Set-Cookie 下发，约 3 小时有效）。
+     * 夸克游客直链（dl-guest-*）必须回带该令牌，缺了 CDN 直接 412；进程内复用，
+     * 登录态路径完全不受影响（该字段只在 [getGuestShareDownloadLink] 里读写）。
+     */
+    @Volatile
+    var guestPugs: String = ""
+        private set
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
@@ -250,6 +265,17 @@ class QuarkApi(
     ): List<ShareFile>? = withContext(Dispatchers.IO) {
         val all = mutableListOf<ShareFile>()
         var p = page
+        // 列表项里的 thumbnail 指向 drive-pc.quark.cn 的自家接口，**不带账号 Cookie 不给图**；
+        // 若响应给的是别的域名（CDN 签名地址），就只带 UA/Referer（见 FileThumbnail.of 的 host 分流）
+        val thumbnailAuthHeaders = mapOf(
+            "Cookie" to cookie,
+            "User-Agent" to QuarkConstants.API_USER_AGENT,
+            "Referer" to "https://pan.quark.cn/"
+        )
+        val thumbnailHeaders = mapOf(
+            "User-Agent" to QuarkConstants.API_USER_AGENT,
+            "Referer" to "https://pan.quark.cn/"
+        )
         while (true) {
             val url = buildString {
                 append(QuarkConstants.CLOUD_FILE_SORT_URL)
@@ -284,7 +310,13 @@ class QuarkApi(
                                 isdir = item.optBoolean("dir", false),
                                 pdirFid = item.optString("pdir_fid"),
                                 fidToken = "",
-                                modifyTime = item.optString("updated_at")
+                                modifyTime = item.optString("updated_at"),
+                                thumbnail = FileThumbnail.of(
+                                    url = item.optString("thumbnail"),
+                                    headers = thumbnailHeaders,
+                                    authHost = QuarkConstants.THUMBNAIL_HOST,
+                                    authHeaders = thumbnailAuthHeaders
+                                )
                             )
                         )
                     }
@@ -400,7 +432,7 @@ class QuarkApi(
         runCatching {
             client.newCall(request).execute().use { resp ->
                 val merged = QuarkCookieUtil.mergeFromSetCookies(cookie, resp.headers("Set-Cookie"))
-                if (merged != cookie) cookieSink?.invoke(merged)
+                if (merged != cookie) cookieSink?.invoke(merged, cookie)
                 merged
             }
         }.getOrNull()
@@ -434,6 +466,148 @@ class QuarkApi(
             downloadUrl = item.optString("download_url"),
             size = item.optLong("size")
         )
+    }
+
+    /**
+     * 6.1b 游客分享取链（未登录直链，实测仅约 50MB 以内的小文件可用）。
+     *
+     * 与 [getDownloadLink] 打的是同一个端点，差别只在请求语义：body 带上分享参数
+     * （pwd_id / stoken / fids_token），不需要任何登录 Cookie。其中 `token` 是「社交转存令牌」，
+     * 游客取不到（取它本身要登录），官方前端同样是 catch 之后传空串
+     * （LinkSwift 分享页链路：`getSocialToken().catch(() => "")`）。
+     *
+     * 响应 Set-Cookie 会下发游客态 `__pugs`：它就是后续下载直链要带的 Cookie
+     * （缺失则 CDN 412），这里捕获后写进 [DownloadLink.guestCookie]，同时缓存到 [guestPugs]
+     * 供同批次的后续文件复用。
+     *
+     * @throws QuarkApiException 频控/需登录（31001）、超出游客大小上限（23018）等
+     */
+    suspend fun getGuestShareDownloadLink(
+        fid: String,
+        fidToken: String,
+        shareId: String,
+        stoken: String
+    ): DownloadLink? = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("fids", JSONArray().put(fid))
+            .put("fids_token", JSONArray().put(fidToken))
+            .put("pwd_id", shareId)
+            .put("stoken", stoken)
+            .put("speedup_session", "")
+            .put("token", "")
+            .toString()
+        val request = postJsonGuest(QuarkConstants.DOWNLOAD_URL, guestPugs, body)
+        val response = client.newCall(request).execute()
+        // 先取本次响应的 __pugs（与本次直链同响应绑定，不能用别的响应/上一次的值）
+        val responsePugs = pugsFromSetCookies(response.headers("Set-Cookie"))
+        val bodyStr = response.use {
+            it.body?.string() ?: throw QuarkApiException("获取下载链接失败：响应为空")
+        }
+        if (responsePugs != null) guestPugs = responsePugs
+        val json = runCatching { JSONObject(bodyStr) }.getOrElse {
+            // 非 JSON（风控页/HTML 错误页）时带上 HTTP 状态码，便于分辨 401/403 与分享失效
+            throw QuarkApiException("响应解析失败（HTTP ${response.code}）")
+        }
+        val code = json.optInt("code")
+        if (json.optInt("status") != 200 && code != 0) {
+            throw QuarkApiException(guestErrorMessage(code, json.optString("message")), code)
+        }
+        val array = json.optJSONArray("data") ?: throw QuarkApiException("响应缺少 data")
+        if (array.length() == 0) throw QuarkApiException("未返回下载链接")
+        val item = array.optJSONObject(0) ?: throw QuarkApiException("未返回下载链接")
+        DownloadLink(
+            fid = item.optString("fid"),
+            filename = item.optString("file_name").ifEmpty { item.optString("filename") },
+            downloadUrl = item.optString("download_url"),
+            size = item.optLong("size"),
+            guestCookie = responsePugs ?: guestPugs
+        )
+    }
+
+    /** 游客取链的服务端错误码 → 中文提示（23018=超出游客大小上限、31001=需要登录） */
+    private fun guestErrorMessage(code: Int, message: String): String = when (code) {
+        23018 -> "该文件超出游客可获取的大小上限（夸克实测约 50MB），请先登录夸克网盘再下载"
+        31001 -> "该分享需要登录夸克网盘后才能下载"
+        else -> message.ifBlank { "获取下载链接失败" }
+    }
+
+    /** 从响应 Set-Cookie 里取出游客态令牌，返回可直接当 Cookie 头用的 `__pugs=值`；没有则 null */
+    private fun pugsFromSetCookies(setCookies: List<String>): String? =
+        setCookies.asSequence()
+            .map { it.substringBefore(';').trim() }
+            .firstOrNull { it.startsWith("__pugs=") && it.length > "__pugs=".length }
+
+    /** 游客请求构造：Cookie 为空时干脆不发该头（首次取链手上没有任何令牌） */
+    private fun postJsonGuest(url: String, cookie: String, body: String): Request =
+        Request.Builder()
+            .url(url)
+            .apply { if (cookie.isNotBlank()) header("Cookie", cookie) }
+            .header("User-Agent", QuarkConstants.API_USER_AGENT)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody(jsonMediaType))
+            .build()
+
+    /**
+     * 6.1c 免转存分享取链（登录态）
+     *
+     * 不把分享文件转存到自己的网盘，直接把**分享凭证**交给 download 接口换直链：
+     * body 与游客取链同构（`fids` / `fids_token` / `pwd_id` / `stoken` + 两个空占位），
+     * 区别只在 Cookie 用账号态 —— 因此不受游客态「约 50MB」限制，也不会在用户网盘里留临时目录。
+     *
+     * `fidToken` = 分享列表返回的 `share_fid_token`（[ShareFile.fidToken]）、
+     * `shareId` = 分享短码（pwd_id）、`stoken` = 分享访问凭证（[ShareSession.stoken]）。
+     * 响应 Set-Cookie 的 __puus/__pus 照常合并回会话：直链签名绑定取链时刻的 Cookie
+     * （与 [getDownloadLink] 同一要求）。
+     *
+     * @throws QuarkApiException 登录态失效（31001）、分享失效、风控频控等
+     */
+    suspend fun getShareDownloadLinkWithoutSave(
+        fid: String,
+        fidToken: String,
+        shareId: String,
+        stoken: String,
+        cookie: String
+    ): DownloadLink? = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("fids", JSONArray().put(fid))
+            .put("fids_token", JSONArray().put(fidToken))
+            .put("pwd_id", shareId)
+            .put("stoken", stoken)
+            // 与游客取链打的是同一个端点：speedup_session / token 留空即可
+            // （token 是社交转存令牌，游客取不到，官方前端同样 catch 之后传空串）
+            .put("speedup_session", "")
+            .put("token", "")
+            .toString()
+        val request = postJson(QuarkConstants.DOWNLOAD_URL, cookie, body)
+        val response = client.newCall(request).execute()
+        val bodyStr = response.use {
+            mergeCookieFromResponse(request, it)
+            it.body?.string() ?: throw QuarkApiException("获取下载链接失败：响应为空")
+        }
+        val json = runCatching { JSONObject(bodyStr) }.getOrElse {
+            // 非 JSON（风控页/HTML 错误页）时带上 HTTP 状态码，便于分辨 401/403 与分享失效
+            throw QuarkApiException("响应解析失败（HTTP ${response.code}）")
+        }
+        val code = json.optInt("code")
+        if (json.optInt("status") != 200 && code != 0) {
+            throw QuarkApiException(noSaveErrorMessage(code, json.optString("message")), code)
+        }
+        val array = json.optJSONArray("data") ?: throw QuarkApiException("响应缺少 data")
+        if (array.length() == 0) throw QuarkApiException("未返回下载链接")
+        val item = array.optJSONObject(0) ?: throw QuarkApiException("未返回下载链接")
+        DownloadLink(
+            fid = item.optString("fid"),
+            filename = item.optString("file_name").ifEmpty { item.optString("filename") },
+            downloadUrl = item.optString("download_url"),
+            size = item.optLong("size")
+        )
+    }
+
+    /** 免转存取链的服务端错误码 → 中文提示（31001=登录态失效；23018=服务端仍按游客大小限制放行） */
+    private fun noSaveErrorMessage(code: Int, message: String): String = when (code) {
+        31001 -> "夸克登录态已失效，请到「网盘」页重新登录后再试"
+        23018 -> "服务端按游客限制拒绝了该文件（夸克约 50MB 上限）"
+        else -> message.ifBlank { "获取下载链接失败" }
     }
 
     /** 6.2 删除文件（取链成功后清理临时转存；对齐抓包：action_type=2 + filelist + exclude_fids）
@@ -484,7 +658,8 @@ class QuarkApi(
      * 创建分享（云盘功能抓包：POST /1/clouddrive/share）。
      * 注意：分享创建是**异步任务**——响应只有 data.task_id，必须轮询 /1/clouddrive/task 直到完成拿到 share_id。
      * @param urlType 1=链接无提取码 2=链接+提取码
-     * @param expiredType 1=永久 2=一天 3=七天 4=三十天
+     * @param expiredType 1=永久 2=一天 3=七天 4=三十天（**取值域与 UI 中性码一致**，见
+     *   [com.yunx.app.data.network.model.ShareExpire]，无需转换，Agent.md §3.20；调用方只能传 1..4）
      * @return 分享 share_id
      */
     suspend fun createShare(
@@ -548,6 +723,49 @@ class QuarkApi(
         }
     }
 
+    // ---------- 上传 ----------
+
+    /**
+     * 上传文件到 [parentFid] 目录：预上传 → 秒传判定 → OSS 分片 → 合并 → finish。
+     *
+     * 返回值只在对端明确给了文件 id 时才有意义；这里统一返回 null，调用方上传成功后
+     * 直接刷新目录即可（OSS 回调落库有个几秒的延迟，刷新比猜 id 可靠）。
+     */
+    suspend fun upload(
+        io: UploadIo,
+        file: UploadSource,
+        parentFid: String,
+        cookie: String
+    ): String? = withContext(Dispatchers.IO) {
+        QuarkUpload(
+            apiBase = QuarkConstants.API_BASE,
+            product = "ucpro",
+            origin = "https://pan.quark.cn",
+            userAgent = QuarkConstants.API_USER_AGENT,
+            post = { url, body -> postJsonRaw(url, cookie, body) }
+        ).upload(io, file, parentFid)
+    }
+
+    /**
+     * 上传链路专用：与 [parseData] 一样校验 `status`，但允许响应没有 `data`
+     * （`file/upload/finish` 之类的接口就是这样）。统一返回 `data`，缺省给空对象。
+     */
+    private fun postJsonRaw(url: String, cookie: String, body: JSONObject): JSONObject {
+        val request = postJson(url, cookie, body.toString())
+        val response = client.newCall(request).execute()
+        val text = response.use {
+            mergeCookieFromResponse(request, it)
+            it.body?.string() ?: throw QuarkApiException("请求失败：响应为空")
+        }
+        val json = runCatching { JSONObject(text) }.getOrElse {
+            throw QuarkApiException("响应解析失败（HTTP ${response.code}）")
+        }
+        if (json.optInt("status") != 200) {
+            throw QuarkApiException(json.optString("message").ifBlank { "上传请求失败" })
+        }
+        return json.optJSONObject("data") ?: JSONObject()
+    }
+
     // ---------- 请求构造与响应解析 ----------
 
     private fun get(url: String, cookie: String): Request =
@@ -574,7 +792,9 @@ class QuarkApi(
             it.body?.string() ?: throw QuarkApiException("请求失败：响应为空")
         }
         val json = runCatching { JSONObject(body) }.getOrElse {
-            throw QuarkApiException("响应解析失败")
+            // 服务端返回非 JSON（多半是 HTML 错误页/风控页）时带上 HTTP 状态码，
+            // 便于分辨「未登录被拒（401/403）」与「分享已失效」
+            throw QuarkApiException("响应解析失败（HTTP ${response.code}）")
         }
         if (json.optInt("status") != 200) {
             // 透传服务端 message，如「提取码错误」「分享已失效」等
@@ -590,6 +810,6 @@ class QuarkApi(
         val original = request.header("Cookie").orEmpty()
         if (original.isBlank()) return
         val merged = QuarkCookieUtil.mergeFromSetCookies(original, setCookies)
-        if (merged != original) cookieSink?.invoke(merged)
+        if (merged != original) cookieSink?.invoke(merged, original)
     }
 }

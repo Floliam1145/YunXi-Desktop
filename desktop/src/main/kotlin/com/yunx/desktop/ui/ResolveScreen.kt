@@ -298,6 +298,7 @@ private fun sharePlatformLabel(p: SharePlatform): String = when (p) {
     SharePlatform.QUARK -> "夸克网盘"; SharePlatform.UC -> "UC网盘"
     SharePlatform.XUNLEI -> "迅雷网盘"; SharePlatform.BAIDU -> "百度网盘"
     SharePlatform.C139 -> "139网盘"; SharePlatform.PAN123 -> "123云盘"
+    else -> "其他网盘"
 }
 
 @Composable
@@ -328,6 +329,7 @@ private fun PlatformChip(p: SharePlatform) {
         SharePlatform.QUARK -> "夸克"; SharePlatform.UC -> "UC"
         SharePlatform.XUNLEI -> "迅雷"; SharePlatform.BAIDU -> "百度"
         SharePlatform.C139 -> "139"; SharePlatform.PAN123 -> "123"
+        else -> "其他"
     }
     Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
         Text(label, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)

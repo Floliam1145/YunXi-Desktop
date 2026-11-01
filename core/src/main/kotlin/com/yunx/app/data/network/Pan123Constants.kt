@@ -33,6 +33,19 @@ object Pan123Constants {
     /** 网页登录页：官网个人盘主页（未登录自动进入登录流程；登录后 localStorage 写入 authorToken） */
     const val WEB_LOGIN_URL = "https://yun.123pan.cn/"
 
+    /**
+     * 账号密码登录（原生接口，与网页登录并列的第二条路）。
+     * 注意域名是 user.123pan.cn，与个人盘 API 的 yun.123pan.cn 不是同一个站。
+     */
+    const val SIGN_IN_URL = "https://user.123pan.cn/api/user/sign_in"
+
+    /** 账号密码登录的 Origin / Referer（缺了会被风控拒绝） */
+    const val SIGN_IN_ORIGIN = "https://user.123pan.cn"
+    const val SIGN_IN_REFERER = "https://user.123pan.cn/"
+
+    /** 账号密码登录专用 app-version（网页端是 3，登录接口要 132，两者不能混用） */
+    const val APP_VERSION_SIGN_IN = "132"
+
     /** 网页登录态在 localStorage 中的键名：值即 Bearer JWT（与旧 sign_in 返回的 data.token 同源同形） */
     const val LOCAL_STORAGE_TOKEN_KEY = "authorToken"
 
@@ -59,6 +72,24 @@ object Pan123Constants {
 
     /** 移动（POST /b/api/file/mod_pid） */
     const val FILE_MOD_PID_URL = "$API_BASE/b/api/file/mod_pid"
+
+    /**
+     * 新建文件夹 / 上传预创建（POST /b/api/file/upload_request）：
+     * 123 没有独立的建目录端点，靠同一个接口的 `type` 区分（1 = 建目录、0 = 文件；文档 §2/§8）。
+     */
+    const val FILE_UPLOAD_REQUEST_URL = "$API_BASE/b/api/file/upload_request"
+
+    /**
+     * 上传：预签名分片地址。
+     * - 单分片走 `s3_upload_object/auth`；
+     * - 多分片走 `s3_repare_upload_parts_batch`（批量取，`partNumberStart/End` 控制范围）。
+     */
+    const val FILE_S3_UPLOAD_AUTH_URL = "$API_BASE/b/api/file/s3_upload_object/auth"
+    const val FILE_S3_REPARE_PARTS_URL = "$API_BASE/b/api/file/s3_repare_upload_parts_batch"
+
+    /** 上传：合并（S3 直传凭据路径用 `upload_complete`，预签名分片路径用 `upload_complete/v2`） */
+    const val FILE_UPLOAD_COMPLETE_URL = "$API_BASE/b/api/file/upload_complete"
+    const val FILE_UPLOAD_COMPLETE_V2_URL = "$API_BASE/b/api/file/upload_complete/v2"
 
     /** 创建分享（POST /b/api/share/create） */
     const val SHARE_CREATE_URL = "$API_BASE/b/api/share/create"

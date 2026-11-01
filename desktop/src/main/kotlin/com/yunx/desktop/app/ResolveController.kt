@@ -163,6 +163,8 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN123 -> link.downloadUrl to mapOf("User-Agent" to Pan123Constants.WEB_UA, "Referer" to Pan123Constants.DOWNLOAD_REFERER)
         SharePlatform.UC -> link.downloadUrl to mapOf("Cookie" to credential, "User-Agent" to UCConstants.USER_AGENT, "Referer" to UCConstants.DOWNLOAD_REFERER, "Origin" to UCConstants.WEB_ORIGIN)
         SharePlatform.QUARK -> link.downloadUrl to mapOf("Cookie" to credential, "User-Agent" to QuarkConstants.API_USER_AGENT, "Referer" to QuarkConstants.DOWNLOAD_REFERER)
+        // 上游 v1.3.1 新增的平台（115/光鸭/蓝奏/优享蓝奏/GitHub）：桌面版尚未接入，走通用直链
+        else -> link.downloadUrl to emptyMap()
     }
 
     private fun platformTag(p: SharePlatform): String = when (p) {
@@ -172,6 +174,7 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN123 -> DownloadPlatform.PAN123
         SharePlatform.UC -> DownloadPlatform.UC
         SharePlatform.QUARK -> DownloadPlatform.QUARK
+        else -> DownloadPlatform.GENERIC
     }
 
     private fun platformLabel(p: SharePlatform): String = when (p) {
@@ -181,6 +184,7 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.BAIDU -> "百度网盘"
         SharePlatform.C139 -> "139网盘"
         SharePlatform.PAN123 -> "123云盘"
+        else -> "其他网盘"
     }
 
     private fun credentialOrEmpty(p: SharePlatform): String = when (p) {
@@ -190,6 +194,7 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.C139 -> login.account("C139")?.cookie.orEmpty()
         SharePlatform.PAN123 -> login.account("PAN123")?.accessToken.orEmpty()
         SharePlatform.XUNLEI -> login.account("XUNLEI")?.accessToken.orEmpty()
+        else -> ""
     }
 
     /** 平台 → ResolveRepository（Xunlei/Pan123 凭证实时从 store 读取） */
@@ -204,6 +209,8 @@ class ResolveController(private val login: DriveLogin) {
                 { login.account("PAN123")?.accessToken },
             )
             SharePlatform.XUNLEI -> xunleiRepo()
+            // 上游 v1.3.1 新增平台：解析仓库尚未移植（阶段 3 接入），这里明确报错而不是静默失败
+            else -> throw UnsupportedOperationException("桌面版暂不支持该网盘（等待移植）：" + p.name)
         }
         repo = r
         return r
