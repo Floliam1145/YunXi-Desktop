@@ -280,6 +280,28 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                     title = if (showAbout) "关于" else tab.label,
                     collapsed = collapsed,
                     onBack = if (showAbout) ({ showAbout = false }) else null,
+                    actions = {
+                        // 账号页：搜索 / 排序（与手机版把这两个动作放顶栏一致）
+                        if (!showAbout && tab == Tab.CLOUD && services.cloud.platform != null) {
+                            val cloud = services.cloud
+                            androidx.compose.material3.IconButton(onClick = { cloud.searchOpen = !cloud.searchOpen }) {
+                                androidx.compose.material3.Icon(
+                                    YunxIcons.Search, contentDescription = "搜索",
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            androidx.compose.material3.TextButton(onClick = { cloud.cycleSort() }) {
+                                Text(
+                                    text = when (cloud.sortKey) {
+                                        1 -> if (cloud.sortDesc) "大小 ↓" else "大小 ↑"
+                                        2 -> if (cloud.sortDesc) "时间 ↓" else "时间 ↑"
+                                        else -> "名称"
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                        }
+                    },
                 )
             },
             bottomBar = { YunxNavBar(current = tab, onSelect = { tab = it }) },
@@ -340,7 +362,12 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
  * 全程带动画。CMP 自带的折叠顶栏在桌面端不播动画，所以这里自己按折叠状态插值。
  */
 @Composable
-private fun FlexibleTitleBar(title: String, collapsed: Boolean, onBack: (() -> Unit)? = null) {
+private fun FlexibleTitleBar(
+    title: String,
+    collapsed: Boolean,
+    onBack: (() -> Unit)? = null,
+    actions: @Composable () -> Unit = {},
+) {
     // 尺寸取自 M3E 令牌：small 64dp/22sp，medium 112dp/24sp
     val height by animateDpAsState(
         targetValue = if (collapsed) 64.dp else 112.dp,
@@ -361,7 +388,9 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean, onBack: (() -> U
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 16.dp)) {
             Row(
-                Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(bottom = 12.dp),
+                Modifier.align(androidx.compose.ui.Alignment.BottomStart)
+                    .padding(bottom = 8.dp)
+                    .fillMaxWidth(),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 if (onBack != null) {
@@ -379,7 +408,9 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean, onBack: (() -> U
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     fontSize = size.sp,
+                    modifier = Modifier.weight(1f),
                 )
+                actions()
             }
         }
     }

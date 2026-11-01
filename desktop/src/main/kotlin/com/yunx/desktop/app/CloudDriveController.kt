@@ -50,6 +50,18 @@ class CloudDriveController(
     var platform by mutableStateOf<DriveId?>(null); private set
     var files by mutableStateOf<List<ShareFile>>(emptyList()); private set
     var path by mutableStateOf<List<CloudPathSeg>>(emptyList()); private set
+
+    // 列表筛选与排序（顶栏动作区与页内筛选行共用同一份状态）
+    var searchOpen by mutableStateOf(false)
+    var query by mutableStateOf("")
+    /** 0=名称 1=大小 2=时间 */
+    var sortKey by mutableStateOf(0)
+    var sortDesc by mutableStateOf(false)
+
+    fun cycleSort() {
+        sortKey = (sortKey + 1) % 3
+        if (sortKey == 0) sortDesc = false
+    }
     var loading by mutableStateOf(false); private set
     var operating by mutableStateOf(false); private set       // 文件夹递归下载进行中
     var folderProgress by mutableStateOf<String?>(null); private set

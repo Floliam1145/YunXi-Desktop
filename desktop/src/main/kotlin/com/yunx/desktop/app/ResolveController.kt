@@ -54,7 +54,11 @@ data class ResolvedDownload(
  * 解析编排器：粘贴分享链接 → 会话 → 文件浏览 → 取直链。
  * 平台凭证从 [login] 提供的 DriveAccountStore 读取。
  */
-class ResolveController(private val login: DriveLogin) {
+class ResolveController(
+    private val login: DriveLogin,
+    /** 免转存下载开关（设置里可关，关掉后走传统「转存到网盘再取链」） */
+    private val transferFree: () -> Boolean = { true },
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -196,10 +200,13 @@ class ResolveController(private val login: DriveLogin) {
             val cookie = credentialOrEmpty(s.platform)
             // 免转存优先：不把文件转存进用户网盘（少一次建目录/转存/轮询，也不留临时目录）；
             // 未登录时尝试游客取链（夸克/UC 支持），其余平台会给出"请先登录"的明确提示。
-            val link = if (cookie.isNotBlank()) {
-                r.getShareDownloadLinkWithoutSave(s.session, file, cookie).getOrThrow()
-            } else {
-                r.getGuestShareDownloadLink(s.session, file).getOrThrow()
+            val link = when {
+                cookie.isNotBlank() && transferFree() ->
+                    r.getShareDownloadLinkWithoutSave(s.session, file, cookie).getOrThrow()
+                cookie.isNotBlank() ->
+                    r.getShareDownloadLink(s.session, file, cookie).getOrThrow()
+                else ->
+                    r.getGuestShareDownloadLink(s.session, file).getOrThrow()
             }
             // 游客取链会下发临时 Cookie，下载必须带上（夸克缺它 412、UC 缺它 403）
             val effectiveCookie = link.guestCookie.takeIf { it.isNotBlank() } ?: cookie

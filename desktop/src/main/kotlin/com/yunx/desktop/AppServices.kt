@@ -64,7 +64,7 @@ class AppServices {
 
     /** 上传控制器（115 / 光鸭 / 百度） */
     val upload: com.yunx.desktop.app.UploadController by lazy { com.yunx.desktop.app.UploadController(login) }
-    val resolver = ResolveController(login)
+    val resolver = ResolveController(login) { settings.transferFreeDownload }
     val cloud = CloudDriveController(login) { url, name, headers, size, platform ->
         downloadManager.enqueue(url, name, headers, size, platform)
     }
@@ -156,6 +156,11 @@ class SettingsStore(file: File) {
         set(v) { put("close_to_tray", v) }
 
     /** 剪贴板里出现分享链接时在解析页提示一键解析（默认开） */
+    /** 免转存下载：直接从分享取直链，不把文件转存进用户网盘（关掉则走传统转存） */
+    var transferFreeDownload: Boolean
+        get() = j.optBoolean("transfer_free_download", true)
+        set(v) { put("transfer_free_download", v) }
+
     /** 窗口形状：phone195 = 9:19.5 严格手机比例 / phone16 = 9:16 / wide = 实用宽屏 */
     var windowAspect: String
         get() = j.optString("window_aspect", "phone16")

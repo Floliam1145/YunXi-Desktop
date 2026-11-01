@@ -211,9 +211,10 @@ private fun PlatformCard(
 @Composable
 private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope: CoroutineScope) {
     val cloud = services.cloud
-    var query by remember { mutableStateOf("") }
-    var sortKey by remember { mutableStateOf(0) }
-    var sortDesc by remember { mutableStateOf(false) }
+    // 状态提升到 cloud 控制器：顶栏动作区与页内筛选行共用
+    val query = cloud.query
+    val sortKey = cloud.sortKey
+    val sortDesc = cloud.sortDesc
     val err = cloud.error
     val msg = cloud.message
     if (err != null) {
@@ -283,20 +284,24 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
         Spacer(Modifier.height(4.dp))
     }
     Spacer(Modifier.height(6.dp))
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.width(260.dp),
-            placeholder = { Text("按文件名筛选") },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.bodySmall,
-        )
-        listOf("名称" to 0, "大小" to 1, "时间" to 2).forEach { (label, key) ->
-            FilterChip(selected = sortKey == key, onClick = {
-                if (sortKey == key) sortDesc = !sortDesc else sortKey = key
-            }, label = { Text(label + if (sortKey == key && sortDesc) " ↓" else "") })
+    // 顶栏的搜索图标控制这一行是否展开（手机版也是把筛选收在动作里）
+    if (cloud.searchOpen) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = cloud.query,
+                onValueChange = { cloud.query = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("按文件名筛选") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+            )
+            listOf("名称" to 0, "大小" to 1, "时间" to 2).forEach { (label, key) ->
+                FilterChip(selected = cloud.sortKey == key, onClick = {
+                    if (cloud.sortKey == key) cloud.sortDesc = !cloud.sortDesc else cloud.sortKey = key
+                }, label = { Text(label + if (cloud.sortKey == key && cloud.sortDesc) " ↓" else "") })
+            }
         }
+        Spacer(Modifier.height(4.dp))
     }
     Spacer(Modifier.height(4.dp))
     if (cloud.operating) {

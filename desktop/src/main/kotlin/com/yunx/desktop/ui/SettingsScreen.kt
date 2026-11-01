@@ -128,6 +128,18 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         }
 
         // ---------------- 主题与外观 ----------------
+        SectionLabel("下载与网络")
+        SettingsRow(
+            title = "免转存下载",
+            subtitle = "直接从分享取直链，不把文件转存进你的网盘（夸克支持）；关掉则走传统转存方式",
+        ) {
+            var tf by remember { mutableStateOf(services.settings.transferFreeDownload) }
+            Switch(checked = tf, onCheckedChange = {
+                tf = it
+                services.settings.transferFreeDownload = it
+            })
+        }
+
         SectionLabel("主题与外观")
         SettingsGroup {
             val dark = darkMode(services)
@@ -373,16 +385,40 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun SettingsRow(title: String, subtitle: String? = null, trailing: @Composable RowScope.() -> Unit = {}) {
     Column {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                subtitle?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        // 窄屏（手机比例窗口）下把操作换到文字下面一行，否则标题会被按钮挤成两行、副标题被截断
+        androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val narrow = maxWidth < 460.dp
+            val text: @Composable (androidx.compose.ui.Modifier) -> Unit = { mod ->
+                Column(mod) {
+                    Text(title, style = MaterialTheme.typography.bodyLarge)
+                    subtitle?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (narrow) 3 else 1,
+                        )
+                    }
                 }
             }
-            trailing()
+            if (narrow) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    text(Modifier.fillMaxWidth())
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) { trailing() }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    text(Modifier.weight(1f))
+                    trailing()
+                }
+            }
         }
         HorizontalDivider(Modifier.padding(start = 16.dp))
     }
