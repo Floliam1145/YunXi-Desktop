@@ -170,6 +170,41 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
         }
 
         // ---------------- 启动与托盘 ----------------
+        SectionLabel("诊断日志")
+        var diagOn by remember { mutableStateOf(com.yunx.app.util.DiagnosticLog.isEnabled()) }
+        SettingsRow(
+            title = "记录诊断日志",
+            subtitle = "排查解析/下载失败用；开启后写入数据目录的 logs 子目录，含请求摘要（不含 Cookie 明文）",
+        ) {
+            Switch(checked = diagOn, onCheckedChange = {
+                diagOn = it
+                com.yunx.app.util.DiagnosticLog.setEnabled(it)
+            })
+        }
+        SettingsRow(title = "导出诊断日志", subtitle = "打包成 zip 便于发给开发者") {
+            val has = remember(diagOn) { com.yunx.app.util.DiagnosticLog.hasLogs() }
+            Button(
+                enabled = has,
+                onClick = {
+                    scope.launch {
+                        val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.yunx.app.util.DiagnosticLog.exportZip()
+                        }
+                        if (zip != null) {
+                            runCatching { java.awt.Desktop.getDesktop().open(zip.parentFile) }
+                            snackbar.showSnackbar("已导出：" + zip!!.absolutePath)
+                        } else {
+                            snackbar.showSnackbar("还没有日志可导出（先在旁边打开开关并复现一次问题）")
+                        }
+                    }
+                },
+            ) { Text("导出 zip") }
+            Spacer(Modifier.width(6.dp))
+            TextButton(onClick = {
+                runCatching { java.awt.Desktop.getDesktop().open(com.yunx.app.util.DiagnosticLog.dirOf()) }
+            }) { Text("打开目录") }
+        }
+
         SectionLabel("视频平台")
         var videoPlatform by remember { mutableStateOf(com.yunx.app.data.network.video.VideoPlatform.BILIBILI) }
         var videoCookie by remember { mutableStateOf("") }

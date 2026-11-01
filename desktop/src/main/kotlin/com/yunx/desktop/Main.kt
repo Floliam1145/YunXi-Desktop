@@ -79,6 +79,8 @@ import androidx.compose.ui.draw.clip
 
 fun main() = application {
     val services = remember { AppServices() }
+    // 装配诊断日志（按设置决定是否落盘）：上游各处的 DiagnosticLog 调用从此有去处
+    remember { com.yunx.app.util.DiagnosticLog.install() }
     val windowState = rememberWindowState(size = initialWindowSize(services.settings))
     var tray by remember { mutableStateOf<TrayController?>(null) }
     var exitRequested by remember { mutableStateOf(false) }

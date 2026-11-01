@@ -244,3 +244,13 @@
   切换平台后下方显示该平台的 Cookie 输入框 + 保存/清除，落盘到桌面 `VideoAccountRepository`（`AppEnv.prefs`）
 - 副标题直接说明登录收益（如哔哩哔哩「登录后可解析更高清晰度」），未填则走匿名解析
 - 实测（截图）：7 个 chips 全部渲染、哔哩哔哩选中态高亮、其 Cookie 行同步显示
+
+#### 第十七阶段：诊断日志接入 UI（上游子系统补齐）
+
+- 桌面启动时装配 `DiagnosticLog.install()`（之前从未调用，等于上游各处的日志调用全落空）
+- 设置页新增「诊断日志」分区：开关（`setEnabled`，落 `SettingsRepository.diagnosticMode`）、
+  「导出 zip」（`exportZip` 打包后打开所在目录）、「打开目录」
+- 日志写在数据目录 `logs/`，格式与上游一致
+
+实测（探针）：开启后生成 `network.log`(400B) / `operation.log`(289B)，行格式
+`2026-11-01 14:27:29.986 | INFO | network | pid=7284 | event=... | ...`；导出得到 555 字节 zip（含 2 文件）。
