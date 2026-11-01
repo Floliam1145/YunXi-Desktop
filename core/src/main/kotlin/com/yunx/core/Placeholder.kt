@@ -1,4 +1,4 @@
 package com.yunx.core
 
 /** Core (pure JVM) business logic module placeholder. */
-object CoreMarker { const val VERSION = "0.5.1" }
+object CoreMarker { const val VERSION = "0.5.2" }
