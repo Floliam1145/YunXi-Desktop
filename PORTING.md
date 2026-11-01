@@ -180,3 +180,13 @@
 
 实测（真实网络）：用 GitHub raw 下载 `yunx_icon.png`（720,613 字节）→ 任务完成 →
 点「预览」正确渲染整图；测试任务与文件随后已清理。
+
+#### 第十一阶段：自实现弹性顶栏（替代 CMP 失效的折叠）
+
+- `FlexibleTitleBar`：完全自己实现 —— 高度 108dp ⇄ 64dp、字号 26sp ⇄ 17sp，
+  用 `spring(stiffness=900, dampingRatio=0.85)` 过渡，折叠状态由自接的 `NestedScrollConnection`
+  按滚动方向驱动（下滚折叠、上滚展开）
+- 原因：CMP 1.8 的 `MediumTopAppBar` + `exitUntilCollapsedScrollBehavior` 在桌面端
+  不播高度动画（实测两次，挂 Scaffold 与内容层都无效）
+
+实测（截图对比）：网盘页下滚后标题由 26sp 收到 17sp、栏高 108→64dp；上滚恢复展开态。

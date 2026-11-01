@@ -68,6 +68,10 @@ import com.yunx.desktop.ui.YunxIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.unit.sp
 
 fun main() = application {
     val services = remember { AppServices() }
@@ -227,25 +231,24 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
         ),
     ) {
         // 与手机版一致：可折叠大标题顶栏 + 底部导航栏（标题随当前页变化）
-        val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+        // CMP 的 MediumTopAppBar 折叠动画在桌面端不生效，这里自己按滚动方向折叠，行为可控
+        var collapsed by remember { mutableStateOf(false) }
+        val scrollConnection = remember {
+            object : androidx.compose.ui.input.nestedscroll.NestedScrollConnection {
+                override fun onPreScroll(
+                    available: androidx.compose.ui.geometry.Offset,
+                    source: androidx.compose.ui.input.nestedscroll.NestedScrollSource,
+                ): androidx.compose.ui.geometry.Offset {
+                    if (available.y < -3f) collapsed = true
+                    if (available.y > 3f) collapsed = false
+                    return androidx.compose.ui.geometry.Offset.Zero
+                }
+            }
+        }
         Scaffold(
-            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+            modifier = Modifier.nestedScroll(scrollConnection),
             snackbarHost = { SnackbarHost(snackbar) },
-            topBar = {
-                MediumTopAppBar(
-                    title = {
-                        Text(
-                            tab.label,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                        )
-                    },
-                    scrollBehavior = scrollBehavior,
-                    colors = TopAppBarDefaults.mediumTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ),
-                )
-            },
+            topBar = { FlexibleTitleBar(title = tab.label, collapsed = collapsed) },
             bottomBar = {
                 NavigationBar {
                     Tab.entries.forEach { t ->
@@ -269,7 +272,6 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                 Modifier
                     .fillMaxSize()
                     .padding(pad)
-                    .nestedScroll(scrollBehavior.nestedScrollConnection)
             ) {
                     // 页面切换动画：按导航方向左右滑入 + 淡入淡出
                     AnimatedContent(
@@ -309,6 +311,41 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                 },
                 confirmButton = { Button(onClick = { services.loginConfirm.answer(true) }) { Text("保存并关闭") } },
                 dismissButton = { TextButton(onClick = { services.loginConfirm.answer(false) }) { Text("继续登录") } },
+            )
+        }
+    }
+}
+
+/**
+ * 手机版 `MediumFlexibleTopAppBar` 的桌面替代：大标题，滚动时高度与字号一起收起到普通标题栏，
+ * 全程带动画。CMP 自带的折叠顶栏在桌面端不播动画，所以这里自己按折叠状态插值。
+ */
+@Composable
+private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
+    val height by animateDpAsState(
+        targetValue = if (collapsed) 64.dp else 108.dp,
+        animationSpec = androidx.compose.animation.core.spring(
+            stiffness = 900f,
+            dampingRatio = 0.85f,
+        ),
+        label = "topBarHeight",
+    )
+    val size by animateFloatAsState(
+        targetValue = if (collapsed) 17f else 26f,
+        animationSpec = androidx.compose.animation.core.spring(
+            stiffness = 900f,
+            dampingRatio = 0.85f,
+        ),
+        label = "topBarText",
+    )
+    Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
+        Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 16.dp)) {
+            Text(
+                text = title,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                fontSize = size.sp,
+                modifier = Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(bottom = 12.dp),
             )
         }
     }
