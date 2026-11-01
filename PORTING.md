@@ -283,3 +283,17 @@
   数秒后再查已不可见 → 最终确认 **0 残留**
 - 结论：上传链路（选文件 → UploadSource 区间读 → UploadIo 分片哈希/进度 → 平台 upload 接口 → 落盘可见）
   在真实账号上跑通；蓝奏/优享/115/光鸭 共用同一 UploadIo，只差各自的认证参数
+
+#### 第二十一阶段：按手机版真实结构对齐（对照 m3e-canvas 令牌）
+
+依据两处一手资料：手机版 `ui/navigation/MainTab.kt` + `MainScreen.kt`，以及 M3E 设计令牌
+（`lnkiai/m3e-canvas` 的 `lib/tokens.ts`：small 64dp/22sp、medium 112dp/24sp、PHONE_MARGIN 16dp）。
+
+| 项 | 手机版 | 桌面版改动 |
+| --- | --- | --- |
+| 底部 Tab | **4 个**：解析 / 账号 / 下载 / 设置（关于不是 Tab） | 由 5 个改为 4 个，顺序一致；「网盘」改名「账号」 |
+| 关于 | **覆盖页**（从设置进入，顶栏带返回） | `showAbout` 覆盖态 + 顶栏返回箭头 + 设置页「关于云析 → 查看」入口 |
+| 顶栏尺寸 | MediumFlexibleTopAppBar，折叠后 small | 收起 **64dp / 22sp**，展开 **112dp / 24sp**（原为 64/17 与 108/26） |
+| 底栏高度 | `heightIn(min = 80.dp)` | 由固定 64dp 改为 **min 80dp** |
+
+实测（截图）：底栏 4 项、设置页出现「关于云析 → 查看」、点开后顶栏变「← 关于」且底栏仍停在设置。

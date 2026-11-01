@@ -72,7 +72,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 
 @Composable
-fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
+fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbout: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val tasks by services.taskDao.observeAll().collectAsState(initial = emptyList())
     var maxConc by remember { mutableIntStateOf(services.settings.maxConcurrent) }
@@ -293,6 +293,9 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
 
         // ---------------- 关于与更新 ----------------
         SectionLabel("关于与更新")
+        SettingsRow(title = "关于云析", subtitle = "版本信息、开源许可与免责声明") {
+            TextButton(onClick = onOpenAbout) { Text("查看") }
+        }
         SettingsGroup {
             SettingsRow("版本", subtitle = "v" + APP_VERSION + "　（已同步上游 YunX v1.3.1）") {
                 OutlinedButton(

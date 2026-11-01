@@ -76,6 +76,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.heightIn
 
 fun main() = application {
     val services = remember { AppServices() }
@@ -186,13 +187,14 @@ private fun initialWindowSize(settings: SettingsStore): DpSize {
     )
 }
 
+/** 与手机版 MainTab 一致：4 个 Tab（解析 / 账号 / 下载 / 设置），「关于」是覆盖页而不是 Tab */
 private enum class Tab(val icon: androidx.compose.ui.graphics.vector.ImageVector, val label: String) {
     RESOLVE(YunxIcons.Link, "解析"),
+    CLOUD(YunxIcons.Cloud, "账号"),
     DOWNLOAD(YunxIcons.Download, "下载"),
-    CLOUD(YunxIcons.Cloud, "网盘"),
     SETTINGS(YunxIcons.Settings, "设置"),
-    ABOUT(YunxIcons.About, "关于")
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -219,6 +221,8 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
         )
     }
     val snackbar = remember { SnackbarHostState() }
+    // 「关于」与手机版一样是覆盖页：从设置页进入，顶栏出现返回按钮
+    var showAbout by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var tab by remember {
         mutableStateOf(Tab.entries[services.settings.lastTab.coerceIn(0, Tab.entries.size - 1)])
@@ -254,7 +258,13 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollConnection),
             snackbarHost = { SnackbarHost(snackbar) },
-            topBar = { FlexibleTitleBar(title = tab.label, collapsed = collapsed) },
+            topBar = {
+                FlexibleTitleBar(
+                    title = if (showAbout) "关于" else tab.label,
+                    collapsed = collapsed,
+                    onBack = if (showAbout) ({ showAbout = false }) else null,
+                )
+            },
             bottomBar = { YunxNavBar(current = tab, onSelect = { tab = it }) },
         ) { pad ->
             Surface(
@@ -277,8 +287,11 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                             Tab.RESOLVE -> ResolveScreen(services, snackbar, scope)
                             Tab.DOWNLOAD -> DownloadScreen(services, snackbar)
                             Tab.CLOUD -> CloudScreen(services, snackbar)
-                            Tab.SETTINGS -> SettingsScreen(services, snackbar)
-                            Tab.ABOUT -> AboutScreen(services, snackbar)
+                            Tab.SETTINGS -> if (showAbout) {
+                                AboutScreen(services, snackbar)
+                            } else {
+                                SettingsScreen(services, snackbar, onOpenAbout = { showAbout = true })
+                            }
                         }
                     }
             }
@@ -310,9 +323,10 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
  * 全程带动画。CMP 自带的折叠顶栏在桌面端不播动画，所以这里自己按折叠状态插值。
  */
 @Composable
-private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
+private fun FlexibleTitleBar(title: String, collapsed: Boolean, onBack: (() -> Unit)? = null) {
+    // 尺寸取自 M3E 令牌：small 64dp/22sp，medium 112dp/24sp
     val height by animateDpAsState(
-        targetValue = if (collapsed) 64.dp else 108.dp,
+        targetValue = if (collapsed) 64.dp else 112.dp,
         animationSpec = androidx.compose.animation.core.spring(
             stiffness = 900f,
             dampingRatio = 0.85f,
@@ -320,7 +334,7 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
         label = "topBarHeight",
     )
     val size by animateFloatAsState(
-        targetValue = if (collapsed) 17f else 26f,
+        targetValue = if (collapsed) 22f else 24f,
         animationSpec = androidx.compose.animation.core.spring(
             stiffness = 900f,
             dampingRatio = 0.85f,
@@ -329,13 +343,27 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
     )
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
         Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 16.dp)) {
-            Text(
-                text = title,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                fontSize = size.sp,
-                modifier = Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(bottom = 12.dp),
-            )
+            Row(
+                Modifier.align(androidx.compose.ui.Alignment.BottomStart).padding(bottom = 12.dp),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            ) {
+                if (onBack != null) {
+                    androidx.compose.material3.IconButton(onClick = onBack, modifier = Modifier.size(32.dp)) {
+                        androidx.compose.material3.Icon(
+                            imageVector = YunxIcons.Back,
+                            contentDescription = "返回",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                }
+                Text(
+                    text = title,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    fontSize = size.sp,
+                )
+            }
         }
     }
 }
@@ -348,7 +376,7 @@ private fun FlexibleTitleBar(title: String, collapsed: Boolean) {
 private fun YunxNavBar(current: Tab, onSelect: (Tab) -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 2.dp) {
         androidx.compose.foundation.layout.Row(
-            Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 6.dp),
+            Modifier.fillMaxWidth().heightIn(min = 80.dp).padding(horizontal = 6.dp),
             verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         ) {
             Tab.entries.forEach { entry ->
