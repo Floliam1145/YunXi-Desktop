@@ -240,7 +240,19 @@ class CloudDriveController(
             val c = xunleiCreds() ?: throw IllegalStateException("请先登录迅雷网盘")
             xunleiApi.getFiles(dirToken, c.first, c.second, c.third) ?: emptyList()
         }
-        // 115 / 光鸭 / 蓝奏：分享解析已接入，个人盘在线浏览待后续阶段
+        // 115：/files 分页（一次取一页，足够根目录/子目录浏览）
+        DriveId.PAN115 -> {
+            if (cookie.isBlank()) throw IllegalStateException("请先登录 115 网盘")
+            com.yunx.app.data.network.Pan115Api()
+                .listFiles(cid = dirToken.ifBlank { "0" }, cookie = cookie)
+                .files
+        }
+        // 光鸭：listCloudFiles(token, parentId)
+        DriveId.GUANGYA -> {
+            if (cookie.isBlank()) throw IllegalStateException("请先登录光鸭云盘")
+            com.yunx.app.data.network.GuangYaApi().listCloudFiles(cookie, dirToken.ifBlank { "0" })
+        }
+        // 蓝奏：个人盘需 cookie + uid/vei 参数，留待后续
         else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
     }
 
@@ -288,6 +300,25 @@ class CloudDriveController(
             val c = xunleiCreds() ?: throw IllegalStateException("请先登录迅雷网盘")
             val link = xunleiApi.getFileDetail(file.fid, c.first, c.second, c.third) ?: throw IllegalStateException("获取下载链接失败")
             link.downloadUrl to mapOf("User-Agent" to XunleiConstants.APP_UA)
+        }
+        DriveId.PAN115 -> {
+            if (cookie.isBlank()) throw IllegalStateException("请先登录 115 网盘")
+            val link = com.yunx.app.data.network.Pan115Api().getDownloadLink(file, cookie)
+                ?: throw IllegalStateException("获取下载链接失败")
+            link.downloadUrl to mapOf(
+                "Cookie" to cookie,
+                "User-Agent" to com.yunx.app.data.network.Pan115Constants.CLIENT_UA,
+                "Referer" to com.yunx.app.data.network.Pan115Constants.DOWNLOAD_REFERER,
+            )
+        }
+        DriveId.GUANGYA -> {
+            if (cookie.isBlank()) throw IllegalStateException("请先登录光鸭云盘")
+            val link = com.yunx.app.data.network.GuangYaApi().getDownloadLink(cookie, file)
+                ?: throw IllegalStateException("获取下载链接失败")
+            link.downloadUrl to mapOf(
+                "User-Agent" to com.yunx.app.data.network.GuangYaConstants.WEB_UA,
+                "Referer" to com.yunx.app.data.network.GuangYaConstants.DOWNLOAD_REFERER,
+            )
         }
         else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
     }

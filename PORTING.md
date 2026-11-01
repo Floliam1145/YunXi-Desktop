@@ -145,3 +145,15 @@
 
 实测：设置页 GitHub Token 行渲染正常（截图）；GitHub 匿名 API 当前被限流（403），
 提示文案按预期指向 Token 配置——这正是上限定流的真实场景。
+
+#### 第八阶段：UI 顶栏对齐 + 115/光鸭 个人盘浏览
+
+- 顶栏从普通 `TopAppBar` 换成 **`MediumTopAppBar`（可折叠大标题）**，对应手机版的
+  `MediumFlexibleTopAppBar`；标题随 Tab 变化，颜色跟随主题 surface
+- 底部导航保持 `NavigationBar`（M3 胶囊选中指示器），与手机版 `ShortNavigationBar` 结构一致
+- ⚠️ 实测：**折叠动画未触发**（各页面的 `verticalScroll` 没有把增量传给顶栏的 nestedScroll，
+  即使把连接同时挂到内容 Surface 也无效）。大标题本身已生效，视觉上已接近手机版；
+  真正的 Expressive 折叠与弹簧指示器需要自实现组件或升级 Material3
+- `CloudDriveController` 接入 **115**（`Pan115Api.listFiles` / `getDownloadLink`）与
+  **光鸭**（`listCloudFiles` / `getDownloadLink`）的个人盘浏览与直链下载；蓝奏个人盘需
+  cookie + uid/vei，留待后续

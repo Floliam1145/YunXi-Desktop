@@ -23,6 +23,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.TopAppBar
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -224,13 +226,22 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
             baseArgb = services.settings.baseArgb,
         ),
     ) {
-        // 与手机版一致：顶部标题栏 + 底部导航栏（标题随当前页变化）
+        // 与手机版一致：可折叠大标题顶栏 + 底部导航栏（标题随当前页变化）
+        val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
         Scaffold(
+            modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
             snackbarHost = { SnackbarHost(snackbar) },
             topBar = {
-                TopAppBar(
-                    title = { Text(tab.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold) },
-                    colors = TopAppBarDefaults.topAppBarColors(
+                MediumTopAppBar(
+                    title = {
+                        Text(
+                            tab.label,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    },
+                    scrollBehavior = scrollBehavior,
+                    colors = TopAppBarDefaults.mediumTopAppBarColors(
                         containerColor = MaterialTheme.colorScheme.surface,
                     ),
                 )
@@ -254,7 +265,12 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                 }
             },
         ) { pad ->
-            Surface(Modifier.fillMaxSize().padding(pad)) {
+            Surface(
+                Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .nestedScroll(scrollBehavior.nestedScrollConnection)
+            ) {
                     // 页面切换动画：按导航方向左右滑入 + 淡入淡出
                     AnimatedContent(
                         targetState = tab,
