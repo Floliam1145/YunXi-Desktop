@@ -184,6 +184,12 @@ class ResolveController(private val login: DriveLogin) {
                 "Referer" to origin,
             )
         }
+        // 优享蓝奏：CDN 直链，带 UA + Referer + Origin，不带 Cookie
+        SharePlatform.ILANZOU -> link.downloadUrl to mapOf(
+            "User-Agent" to com.yunx.app.data.network.ILanzouConstants.WEB_UA,
+            "Referer" to com.yunx.app.data.network.ILanzouConstants.DOWNLOAD_REFERER,
+            "Origin" to com.yunx.app.data.network.ILanzouConstants.WEB_SITE,
+        )
         else -> link.downloadUrl to emptyMap()
     }
 
@@ -197,6 +203,7 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN115 -> DownloadPlatform.PAN115
         SharePlatform.GUANGYA -> DownloadPlatform.GUANGYA
         SharePlatform.LANZOU -> DownloadPlatform.LANZOU
+        SharePlatform.ILANZOU -> DownloadPlatform.ILANZOU
         else -> DownloadPlatform.GENERIC
     }
 
@@ -210,6 +217,7 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN115 -> "115网盘"
         SharePlatform.GUANGYA -> "光鸭云盘"
         SharePlatform.LANZOU -> "蓝奏云"
+        SharePlatform.ILANZOU -> "蓝奏云优享版"
         else -> "其他网盘"
     }
 
@@ -247,6 +255,10 @@ class ResolveController(private val login: DriveLogin) {
             SharePlatform.GUANGYA -> com.yunx.app.data.repository.GuangYaResolveRepository(
                 com.yunx.app.data.network.GuangYaApi(),
                 { login.account("GUANGYA")?.accessToken?.takeIf { it.isNotBlank() } },
+            )
+            SharePlatform.ILANZOU -> com.yunx.app.data.repository.ILanzouResolveRepository(
+                com.yunx.app.data.network.ILanzouApi(),
+                com.yunx.app.data.repository.ILanzouAccountRepository(),
             )
             else -> throw UnsupportedOperationException("桌面版暂不支持该网盘（等待移植）：" + p.name)
         }

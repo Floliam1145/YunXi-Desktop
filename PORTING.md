@@ -98,3 +98,17 @@
 115 需 11 位 sw 开头分享码（样例格式不符故未识别，非代码问题）；GitHub 链接走独立 `GitHubLinkParser`（未接入）。
 
 **未完成**：`*AccountRepository`（Room）与 `ILanzouResolveRepository`、账号登录入口、上传/预览、UI 逐页对齐。
+
+#### 第四阶段：Room 实体/仓库改写样板 + GitHub 解析
+
+| 内容 | 做法 |
+| --- | --- |
+| `ILanzouAccountEntity` | Room 实体 → 普通数据类（字段与上游一致） |
+| `ILanzouAccountRepository` | Room DAO → `AppEnv.prefs` JSON（getAccount / login / save / clear，uuid 复用避免风控） |
+| `ILanzouResolveRepository` | 原样并入，已在 `ResolveController` 接入（下载头含 UA + Referer + Origin） |
+| `GitHubLinkParser` / `GitHubApi` / `GitHubModels` / 两个缓存 | 纯 OkHttp，原样并入 core |
+
+实测：GitHub 解析 4 种形态均正确（release 直链 → DirectFile；仓库页 → Repository；tag 页 → Repository+subPath；raw 文件 → DirectFile）。
+优享蓝奏账号层为后续 `*AccountRepository` 改写提供了可复制模板。
+
+**未完成**：GitHub 在桌面 UI 的浏览/下载入口、其余平台账号仓库、密码登录对话框（账号+密码双字段）。
