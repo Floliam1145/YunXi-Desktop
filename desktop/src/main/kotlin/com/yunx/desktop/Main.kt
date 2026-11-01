@@ -182,19 +182,25 @@ private fun loadAppIcon(): ImageBitmap? {
 }
 
 /** 记忆的窗口尺寸；若超过当前屏幕可用尺寸（如高 DPI 小屏、或分辨率被改小）则按屏幕收敛，避免窗口超出屏幕。 */
-/** 手机比例（约 9:19.5）：宽度固定成手机宽度，高度按比例推算 */
-private const val PHONE_ASPECT = 19.5f / 9f
-
+/**
+ * 窗口形状：高度占满可用区域，宽度按选定比例反推。
+ *   phone195 —— 9:19.5，最"像手机"，但在这块屏上只有约 367dp 宽；
+ *   phone16  —— 9:16（默认），竖屏手机观感同时够宽，约 447dp；
+ *   wide     —— 实用宽屏 520dp，比例不再是手机。
+ */
 @Composable
 private fun initialWindowSize(settings: SettingsStore): DpSize {
     val density = LocalDensity.current.density
     val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
-    val maxWidth = (screen.width / density * 0.92f).toInt()
+    val maxWidth = (screen.width / density * 0.94f).toInt()
     val maxHeight = (screen.height / density * 0.92f).toInt()
-    // 手机形态但要够用：宽度优先取 480dp，屏幕放不下时按可用空间收缩；高度用满可用高度
-    val height = maxHeight.coerceAtMost(960)
-    val width = maxOf(520.coerceAtMost(maxWidth), (height / PHONE_ASPECT).toInt() / 2)
-        .coerceAtMost(maxWidth)
+    val height = maxHeight
+    val mode = settings.windowAspect
+    val width = when (mode) {
+        "phone195" -> (height / (19.5f / 9f)).toInt()
+        "wide" -> 520
+        else -> (height / (16f / 9f)).toInt()
+    }.coerceIn(300, maxWidth)
     return DpSize(width.dp, height.dp)
 }
 

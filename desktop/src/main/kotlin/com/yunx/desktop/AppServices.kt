@@ -156,6 +156,11 @@ class SettingsStore(file: File) {
         set(v) { put("close_to_tray", v) }
 
     /** 剪贴板里出现分享链接时在解析页提示一键解析（默认开） */
+    /** 窗口形状：phone195 = 9:19.5 严格手机比例 / phone16 = 9:16 / wide = 实用宽屏 */
+    var windowAspect: String
+        get() = j.optString("window_aspect", "phone16")
+        set(v) { put("window_aspect", v) }
+
     /** 贴边自动收起（QQ 风格） */
     var edgeAutoHide: Boolean
         get() = j.optBoolean("edge_auto_hide", true)
