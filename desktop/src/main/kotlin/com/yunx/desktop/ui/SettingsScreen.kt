@@ -208,7 +208,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState) {
         // ---------------- 关于与更新 ----------------
         SectionLabel("关于与更新")
         SettingsGroup {
-            SettingsRow("版本", subtitle = "v" + APP_VERSION + "　（上游 YunX " + "1.2.7" + " 移植）") {
+            SettingsRow("版本", subtitle = "v" + APP_VERSION + "　（已同步上游 YunX v1.3.1）") {
                 OutlinedButton(
                     enabled = !checking,
                     onClick = {
