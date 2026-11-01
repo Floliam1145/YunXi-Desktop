@@ -341,7 +341,7 @@ private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownl
         Modifier.fillMaxWidth().clickable(enabled = !busy) { onOpen() }.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(if (file.isdir) "📁" else "📄")
+        FileLeadingIcon(file.thumbnail, file.isdir)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(file.fname, maxLines = 1)

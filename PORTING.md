@@ -200,3 +200,14 @@
 
 实测（截图）：底栏高度与胶囊形状符合预期；点「下载」后胶囊移动到该项，页面同步切换；
 已完成图片任务显示「预览」按钮。
+
+#### 第十三阶段：列表缩略图
+
+- 新增 `ui/Thumbnails.kt`：`FileLeadingIcon(thumbnail, isDir)` —— 行首有缩略图就显示圆角小图，
+  否则回退 📁/📄；`loadThumb` 用 OkHttp 带上 `FileThumbnail.headers`（夸克/UC 必须带 Cookie），
+  `ImageIO` 解码后用 64 项 LRU 缓存，重组不重复下载
+- 云盘列表与分享列表的文件行都已换成该组件（上游 `ShareFile.thumbnail` 在同步的 API 里已经填好）
+
+⚠️ 未能实测：**你的夸克/百度账号里没有带缩略图的图片文件**（根目录与下钻的子目录都是文件夹或视频，
+`withThumb=0`）。组件与解码链路已就绪（与已验证的预览功能同一条 OkHttp+ImageIO 路径），
+你往网盘放一张图片就能直接看到效果。

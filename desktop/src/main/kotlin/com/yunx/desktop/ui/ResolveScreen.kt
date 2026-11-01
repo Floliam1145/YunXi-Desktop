@@ -375,7 +375,7 @@ private fun FileRow(file: com.yunx.app.data.network.model.ShareFile, loading: Bo
         Modifier.fillMaxWidth().clickable(enabled = !loading) { onClick() }.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(if (file.isdir) "📁" else "📄")
+        FileLeadingIcon(file.thumbnail, file.isdir)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(file.fname, maxLines = 1)
