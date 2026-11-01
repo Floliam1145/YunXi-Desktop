@@ -88,6 +88,11 @@ fun main() = application {
     // onCloseRequest 在 WindowScope 之外求值，拿不到 window；由内容作用域捕获一次
     var windowRef by remember { mutableStateOf<java.awt.Window?>(null) }
     val uiScope = rememberCoroutineScope()
+    // 把当前窗口尺寸同步给设置页（「记住当前」用它落盘）
+    androidx.compose.runtime.LaunchedEffect(windowState.size) {
+        services.currentWindowWidth.value = windowState.size.width.value.toInt()
+        services.currentWindowHeight.value = windowState.size.height.value.toInt()
+    }
     // 贴边自动收起（QQ 风格）：窗口停靠左/右边缘后，鼠标离开即滑出屏幕只留窄条，靠近再滑回
     androidx.compose.runtime.LaunchedEffect(windowRef) {
         windowRef?.let { w ->
@@ -101,6 +106,8 @@ fun main() = application {
             // 记住窗口尺寸，下次启动沿用
             services.settings.windowWidth = windowState.size.width.value.toInt()
             services.settings.windowHeight = windowState.size.height.value.toInt()
+            // 记住用户手动调过的尺寸：下次启动原样还原
+            services.settings.windowAspect = "custom"
             val t = tray
             if (!exitRequested && services.settings.closeToTray && t != null) {
                 // 收进托盘：下载继续在后台跑，双击托盘图标唤回窗口（右键菜单可退出）
@@ -190,12 +197,20 @@ private fun loadAppIcon(): ImageBitmap? {
  */
 @Composable
 private fun initialWindowSize(settings: SettingsStore): DpSize {
-    val density = LocalDensity.current.density
+    // ★ 实测：该平台上 WindowState.size 与物理像素 1:1（不随 density 缩放），所以这里直接按像素算
     val screen = java.awt.Toolkit.getDefaultToolkit().screenSize
-    val maxWidth = (screen.width / density * 0.94f).toInt()
-    val maxHeight = (screen.height / density * 0.92f).toInt()
-    val height = maxHeight
+    val maxWidth = (screen.width * 0.94f).toInt()
+    val maxHeight = (screen.height * 0.92f).toInt()
+    // 用户手动调过尺寸（或点过"用当前尺寸"）时严格沿用，不再按比例重算
     val mode = settings.windowAspect
+    if (mode == "custom") {
+        val sw = settings.windowWidth
+        val sh = settings.windowHeight
+        if (sw >= 240 && sh >= 320) {
+            return DpSize(sw.coerceAtMost(maxWidth).dp, sh.coerceAtMost(maxHeight).dp)
+        }
+    }
+    val height = maxHeight
     val width = when (mode) {
         "phone195" -> (height / (19.5f / 9f)).toInt()
         "wide" -> 520

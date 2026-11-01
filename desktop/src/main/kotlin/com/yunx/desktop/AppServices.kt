@@ -57,6 +57,10 @@ class AppServices {
         settings.downloadDir?.let(::File)?.takeIf { it.isDirectory || it.mkdirs() } ?: downloadDir()
 
     val settings = SettingsStore(File(dataDir(), "settings.json"))
+
+    /** 当前窗口尺寸（dp），由 UI 每帧同步；「记住当前」用它落盘 */
+    val currentWindowWidth = androidx.compose.runtime.mutableStateOf(0)
+    val currentWindowHeight = androidx.compose.runtime.mutableStateOf(0)
     val accountStore = DriveAccountStore(File(dataDir(), "accounts.json"))
     val login = DriveLogin(accountStore)
     /** 网页登录识别到登录态后的「是否保存」确认闸门（UI 弹框，登录线程等待结果） */
@@ -190,13 +194,14 @@ class SettingsStore(file: File) {
         set(v) { put("last_tab", v.coerceIn(0, 15)) }
 
     /** 窗口尺寸记忆 */
+    // 手机形态窗口可以很窄，钳制范围放到 240..4096 / 320..2160
     var windowWidth: Int
-        get() = j.optInt("win_w", 1240).coerceIn(960, 4096)
-        set(v) { put("win_w", v.coerceIn(960, 4096)) }
+        get() = j.optInt("win_w", 360).coerceIn(240, 4096)
+        set(v) { put("win_w", v.coerceIn(240, 4096)) }
 
     var windowHeight: Int
-        get() = j.optInt("win_h", 780).coerceIn(600, 2160)
-        set(v) { put("win_h", v.coerceIn(600, 2160)) }
+        get() = j.optInt("win_h", 640).coerceIn(320, 2160)
+        set(v) { put("win_h", v.coerceIn(320, 2160)) }
 
     /** 每个网盘独立的分片线程数：迅雷默认 8（其接口并发敏感），其余默认 32；全部可在设置页分别调节 */
     fun threadsFor(platform: String): Int =
