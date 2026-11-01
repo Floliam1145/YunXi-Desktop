@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,6 +39,17 @@ import com.yunx.desktop.app.formatSpeedText
 import java.awt.Desktop
 import java.io.File
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun DownloadScreen(services: AppServices, snackbar: SnackbarHostState) {
@@ -86,6 +98,7 @@ private fun DownloadTaskRow(
     snackbar: SnackbarHostState,
 ) {
     val scope = rememberCoroutineScope()
+    var preview by remember { mutableStateOf<File?>(null) }
     val active = t.status == DownloadTaskEntity.STATUS_DOWNLOADING || t.status == DownloadTaskEntity.STATUS_PENDING
     val fraction = if (t.totalSize > 0) (t.downloadedSize.toFloat() / t.totalSize).coerceIn(0f, 1f) else 0f
     Card(Modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
@@ -98,6 +111,10 @@ private fun DownloadTaskRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (t.status == DownloadTaskEntity.STATUS_COMPLETED) {
+                    if (isPreviewableImage(t.savePath)) {
+                        OutlinedButton(onClick = { preview = File(t.savePath) }) { Text("预览") }
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Button(onClick = {
                         runCatching { Desktop.getDesktop().open(File(t.savePath).parentFile ?: File(t.savePath)) }
                     }) { Text("打开目录") }
@@ -121,6 +138,7 @@ private fun DownloadTaskRow(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            preview?.let { file -> ImagePreviewDialog(file) { preview = null } }
             if (t.status == DownloadTaskEntity.STATUS_FAILED && t.errorMsg.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(t.errorMsg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, maxLines = 3)
@@ -144,3 +162,57 @@ private fun statusText(t: DownloadTaskEntity, speedBps: Long?): String = when (t
     else -> "未知"
 }
 
+/** 能就地预览的图片类型（视频/文档交给系统默认程序） */
+fun isPreviewableImage(path: String): Boolean {
+    if (path.isBlank()) return false
+    val ext = path.substringAfterLast('.', "").lowercase()
+    return ext in setOf("png", "jpg", "jpeg", "gif", "bmp", "webp")
+}
+
+/** 图片预览对话框：按窗口大小等比缩放显示（ImageIO 解码，不引入第三方库） */
+@Composable
+fun ImagePreviewDialog(file: File, onDismiss: () -> Unit) {
+    var bitmap by remember(file) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(file) { mutableStateOf<String?>(null) }
+    LaunchedEffect(file) {
+        val img = withContext(Dispatchers.IO) {
+            runCatching {
+                val buffered = javax.imageio.ImageIO.read(file)
+                    ?: error("无法解码该图片格式")
+                buffered.toComposeImageBitmap()
+            }.getOrElse { e ->
+                failed = e.message ?: "解码失败"
+                null
+            }
+        }
+        bitmap = img
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(file.name, maxLines = 1) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp)) {
+                val bmp = bitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = file.name,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(bmp.width.toFloat() / bmp.height, matchHeightConstraintsFirst = true),
+                        contentScale = ContentScale.Fit,
+                    )
+                } else {
+                    Text(failed ?: "加载中…", style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(formatSize(file.length()), style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = {
+            TextButton(onClick = {
+                runCatching { Desktop.getDesktop().open(file) }
+            }) { Text("用系统程序打开") }
+        },
+    )
+}
