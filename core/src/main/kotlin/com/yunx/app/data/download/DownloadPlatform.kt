@@ -29,6 +29,20 @@ object DownloadPlatform {
     const val BAIDU = "baidu"
     const val C139 = "c139"
     const val PAN123 = "pan123"
+    const val PAN115 = "pan115"
+    /** 光鸭云盘 */
+    const val GUANGYA = "guangya"
+    /** 蓝奏云优享版 */
+    const val ILANZOU = "ilanzou"
+    /** 蓝奏云 */
+    const val LANZOU = "lanzou"
+    /** 磁力链接（BT）：只能交给 Gopeed 引擎，内置分片下载器不支持 */
+    const val MAGNET = "magnet"
+    /** GitHub 仓库/Release 下载 */
+    const val GITHUB = "github"
     /** 通用/未知来源（手动添加、应用更新下载等） */
     const val GENERIC = "generic"
+
+    /** 视频平台（抖音/小红书/快手/微博/AcFun/B站/Pixiv）：统一用通用线程设置，不做平台细分 */
+    const val VIDEO = "video"
 }

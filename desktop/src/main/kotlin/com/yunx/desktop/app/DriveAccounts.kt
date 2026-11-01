@@ -27,7 +27,11 @@ enum class DriveId(val label: String, val loginHint: String) {
     BAIDU("百度网盘", "粘贴百度网盘 Cookie（需含 BDUSS）"),
     C139("139网盘", "粘贴 139/和彩云 Cookie"),
     PAN123("123云盘", "粘贴 123 云盘 JWT（authorToken）"),
-    XUNLEI("迅雷网盘", "粘贴迅雷 access_token（可附 refresh_token）")
+    XUNLEI("迅雷网盘", "粘贴迅雷 access_token（可附 refresh_token）"),
+    // 上游 v1.3.1 新增平台（桌面版阶段 3 起接入）
+    PAN115("115网盘", "粘贴 115 网盘 Cookie（需含 UID/CID/KID/SEID）"),
+    GUANGYA("光鸭云盘", "粘贴光鸭云盘 Cookie 或 access_token"),
+    LANZOU("蓝奏云", "蓝奏云分享多为公开链接，无需登录即可解析"),
 }
 
 /** 账号记录（六平台统一结构） */

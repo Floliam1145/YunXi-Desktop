@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.yunx.app.data.network.BaiduConstants
 import com.yunx.app.data.network.C139Constants
+import com.yunx.app.data.network.Pan115Constants
 import com.yunx.app.data.network.Pan123Constants
 import com.yunx.app.data.network.QuarkConstants
 import com.yunx.app.data.network.ShareLinkParser
@@ -163,7 +164,26 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN123 -> link.downloadUrl to mapOf("User-Agent" to Pan123Constants.WEB_UA, "Referer" to Pan123Constants.DOWNLOAD_REFERER)
         SharePlatform.UC -> link.downloadUrl to mapOf("Cookie" to credential, "User-Agent" to UCConstants.USER_AGENT, "Referer" to UCConstants.DOWNLOAD_REFERER, "Origin" to UCConstants.WEB_ORIGIN)
         SharePlatform.QUARK -> link.downloadUrl to mapOf("Cookie" to credential, "User-Agent" to QuarkConstants.API_USER_AGENT, "Referer" to QuarkConstants.DOWNLOAD_REFERER)
-        // 上游 v1.3.1 新增的平台（115/光鸭/蓝奏/优享蓝奏/GitHub）：桌面版尚未接入，走通用直链
+        // 115：CDN 同时校验登录 Cookie 与取链下发的临时 Cookie（缺一 403），UA 必须是客户端串
+        SharePlatform.PAN115 -> link.downloadUrl to mapOf(
+            "Cookie" to credential,
+            "User-Agent" to Pan115Constants.CLIENT_UA,
+            "Referer" to Pan115Constants.DOWNLOAD_REFERER,
+        )
+        // 光鸭：签名 CDN 地址，只带 UA + Referer
+        SharePlatform.GUANGYA -> link.downloadUrl to mapOf(
+            "User-Agent" to com.yunx.app.data.network.GuangYaConstants.WEB_UA,
+            "Referer" to com.yunx.app.data.network.GuangYaConstants.DOWNLOAD_REFERER,
+        )
+        // 蓝奏云：节点要求 Referer 为节点 origin
+        SharePlatform.LANZOU -> {
+            val origin = runCatching { java.net.URI(link.downloadUrl) }.getOrNull()
+                ?.let { it.scheme + "://" + it.host } ?: "https://pan.lanzoui.com"
+            link.downloadUrl to mapOf(
+                "User-Agent" to com.yunx.app.data.network.LanzouConstants.WEB_UA,
+                "Referer" to origin,
+            )
+        }
         else -> link.downloadUrl to emptyMap()
     }
 
@@ -174,6 +194,9 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.PAN123 -> DownloadPlatform.PAN123
         SharePlatform.UC -> DownloadPlatform.UC
         SharePlatform.QUARK -> DownloadPlatform.QUARK
+        SharePlatform.PAN115 -> DownloadPlatform.PAN115
+        SharePlatform.GUANGYA -> DownloadPlatform.GUANGYA
+        SharePlatform.LANZOU -> DownloadPlatform.LANZOU
         else -> DownloadPlatform.GENERIC
     }
 
@@ -184,6 +207,9 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.BAIDU -> "百度网盘"
         SharePlatform.C139 -> "139网盘"
         SharePlatform.PAN123 -> "123云盘"
+        SharePlatform.PAN115 -> "115网盘"
+        SharePlatform.GUANGYA -> "光鸭云盘"
+        SharePlatform.LANZOU -> "蓝奏云"
         else -> "其他网盘"
     }
 
@@ -194,6 +220,9 @@ class ResolveController(private val login: DriveLogin) {
         SharePlatform.C139 -> login.account("C139")?.cookie.orEmpty()
         SharePlatform.PAN123 -> login.account("PAN123")?.accessToken.orEmpty()
         SharePlatform.XUNLEI -> login.account("XUNLEI")?.accessToken.orEmpty()
+        SharePlatform.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
+        SharePlatform.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
+        SharePlatform.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
         else -> ""
     }
 
@@ -209,7 +238,16 @@ class ResolveController(private val login: DriveLogin) {
                 { login.account("PAN123")?.accessToken },
             )
             SharePlatform.XUNLEI -> xunleiRepo()
-            // 上游 v1.3.1 新增平台：解析仓库尚未移植（阶段 3 接入），这里明确报错而不是静默失败
+            SharePlatform.PAN115 -> com.yunx.app.data.repository.Pan115ResolveRepository(
+                com.yunx.app.data.network.Pan115Api(),
+            )
+            SharePlatform.LANZOU -> com.yunx.app.data.repository.LanzouResolveRepository(
+                com.yunx.app.data.network.LanzouApi(),
+            )
+            SharePlatform.GUANGYA -> com.yunx.app.data.repository.GuangYaResolveRepository(
+                com.yunx.app.data.network.GuangYaApi(),
+                { login.account("GUANGYA")?.accessToken?.takeIf { it.isNotBlank() } },
+            )
             else -> throw UnsupportedOperationException("桌面版暂不支持该网盘（等待移植）：" + p.name)
         }
         repo = r

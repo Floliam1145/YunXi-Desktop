@@ -82,3 +82,19 @@
 上传 UI/缩略图/在线预览、`HeadlessWebView` 的 CDP 实现、以及 UI 与手机版逐页对齐。
 
 验证：`:core:test` 21 用例全绿；`:desktop:compileKotlin` 通过；应用启动与「网盘」页冒烟正常。
+
+#### 第二阶段：解析入口接入新平台
+
+| 内容 | 状态 |
+| --- | --- |
+| `ShareResolveRepository` 接口（新增 4 个带默认实现的方法） | 已同步，既有 6 个仓库无需改动 |
+| `Pan115ResolveRepository` / `LanzouResolveRepository` / `GuangYaResolveRepository` | 已并入并接入 `ResolveController.buildRepo` |
+| `DownloadPlatform`（新增 115/光鸭/优享蓝奏/蓝奏/磁力/GitHub/视频常量） | 已同步 |
+| `DownloadPathPolicy`（末尾为 `/` 时的目录名误当文件名修复） | 已同步（修「递归下载散落」） |
+| 桌面 `DriveId` | 新增 PAN115 / GUANGYA / LANZOU；网盘页卡片显示，无网页登录方案的平台隐藏该按钮 |
+| 下载请求头 | 按上游映射：115（客户端 UA + Referer）、光鸭（UA + Referer）、蓝奏（UA + 节点 Referer） |
+
+实测（合成链接）：蓝奏 / 光鸭 / 优享蓝奏 均能识别为对应 `SharePlatform`，蓝奏仓库能走通会话创建；
+115 需 11 位 sw 开头分享码（样例格式不符故未识别，非代码问题）；GitHub 链接走独立 `GitHubLinkParser`（未接入）。
+
+**未完成**：`*AccountRepository`（Room）与 `ILanzouResolveRepository`、账号登录入口、上传/预览、UI 逐页对齐。

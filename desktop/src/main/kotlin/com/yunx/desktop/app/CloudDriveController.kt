@@ -217,6 +217,9 @@ class CloudDriveController(
         DriveId.C139 -> login.account("C139")?.cookie.orEmpty()
         DriveId.PAN123 -> login.account("PAN123")?.accessToken.orEmpty()
         DriveId.XUNLEI -> login.account("XUNLEI")?.accessToken.orEmpty()
+        DriveId.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
+        DriveId.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
+        DriveId.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
     }
 
     private fun xunleiCreds(): Triple<String, String, String>? {
@@ -236,6 +239,8 @@ class CloudDriveController(
             val c = xunleiCreds() ?: throw IllegalStateException("请先登录迅雷网盘")
             xunleiApi.getFiles(dirToken, c.first, c.second, c.third) ?: emptyList()
         }
+        // 115 / 光鸭 / 蓝奏：分享解析已接入，个人盘在线浏览待后续阶段
+        else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
     }
 
     /** 取下载直链返回 (url, headers) */
@@ -283,6 +288,7 @@ class CloudDriveController(
             val link = xunleiApi.getFileDetail(file.fid, c.first, c.second, c.third) ?: throw IllegalStateException("获取下载链接失败")
             link.downloadUrl to mapOf("User-Agent" to XunleiConstants.APP_UA)
         }
+        else -> throw IllegalStateException("该网盘的在线浏览尚未移植（分享解析已支持）")
     }
 
     private fun platformTag(p: DriveId): String = when (p) {
@@ -292,6 +298,9 @@ class CloudDriveController(
         DriveId.C139 -> DownloadPlatform.C139
         DriveId.PAN123 -> DownloadPlatform.PAN123
         DriveId.XUNLEI -> DownloadPlatform.XUNLEI
+        DriveId.PAN115 -> DownloadPlatform.PAN115
+        DriveId.GUANGYA -> DownloadPlatform.GUANGYA
+        DriveId.LANZOU -> DownloadPlatform.LANZOU
     }
 
     /** 递归收集目录下所有文件（保持目录结构），depth 上限 12 层 */

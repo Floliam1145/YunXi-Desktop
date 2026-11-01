@@ -190,8 +190,8 @@ private fun PlatformCard(
             }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 支持网页登录（Cookie / localStorage）的平台提供入口；迅雷走短信验证码
-                if (drive != DriveId.XUNLEI) {
+                // 有网页登录方案的平台才给入口（新平台暂无，避免出现点了没反应的按钮）
+                if (supportsWebLogin(drive)) {
                     OutlinedButton(onClick = onWebLogin, enabled = !busy) { Text("网页登录") }
                 }
                 if (loggedIn) {
@@ -324,6 +324,12 @@ private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownl
             Text(if (file.isdir) "递归下载" else "下载")
         }
     }
+}
+
+/** 当前哪些平台已经接好「网页登录」（其余平台走手动粘贴 / 暂未支持） */
+private fun supportsWebLogin(d: DriveId): Boolean = when (d) {
+    DriveId.QUARK, DriveId.UC, DriveId.BAIDU, DriveId.C139, DriveId.PAN123 -> true
+    else -> false
 }
 
 /** 网页登录参数：url / localStorage 键（null=凭证在 Cookie）/ 有效性判定 / 窗口标题 */

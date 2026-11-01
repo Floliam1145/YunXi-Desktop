@@ -131,7 +131,7 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                 onValueChange = { link = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("粘贴网盘分享链接（也支持整段分享文案）") },
-                supportingText = { Text("支持：夸克 pan.quark.cn / UC drive.uc.cn / 迅雷 pan.xunlei.com / 百度 pan.baidu.com / 139 yun.139.com / 123pan") },
+                supportingText = { Text("支持：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘") },
                 minLines = 2,
             )
             Spacer(Modifier.height(8.dp))
@@ -298,6 +298,8 @@ private fun sharePlatformLabel(p: SharePlatform): String = when (p) {
     SharePlatform.QUARK -> "夸克网盘"; SharePlatform.UC -> "UC网盘"
     SharePlatform.XUNLEI -> "迅雷网盘"; SharePlatform.BAIDU -> "百度网盘"
     SharePlatform.C139 -> "139网盘"; SharePlatform.PAN123 -> "123云盘"
+    SharePlatform.PAN115 -> "115网盘"; SharePlatform.GUANGYA -> "光鸭云盘"
+    SharePlatform.LANZOU -> "蓝奏云"; SharePlatform.ILANZOU -> "蓝奏云优享版"
     else -> "其他网盘"
 }
 
@@ -329,6 +331,8 @@ private fun PlatformChip(p: SharePlatform) {
         SharePlatform.QUARK -> "夸克"; SharePlatform.UC -> "UC"
         SharePlatform.XUNLEI -> "迅雷"; SharePlatform.BAIDU -> "百度"
         SharePlatform.C139 -> "139"; SharePlatform.PAN123 -> "123"
+        SharePlatform.PAN115 -> "115"; SharePlatform.GUANGYA -> "光鸭"
+        SharePlatform.LANZOU -> "蓝奏"; SharePlatform.ILANZOU -> "优享"
         else -> "其他"
     }
     Surface(shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primaryContainer) {
