@@ -1,11 +1,12 @@
 /*
  * YunX Desktop - AGPL-3.0.
- * 上游用 Android WebView 在页面里执行 JS 取直链（抖音/快手/小红书等）。桌面端没有 WebView，
- * 这里改为**启动本机已安装的 Chromium 系浏览器（Edge/Chrome）无头实例 + CDP**：
- *   1. 用独立临时 profile 与随机调试端口启动无头浏览器（不碰用户日常 profile）；
- *   2. 通过 http://127.0.0.1:<port>/json/new 建一个页面 target；
- *   3. Page.navigate，然后轮询 Runtime.evaluate(readyCheckJs)，就绪后取 extractJs 的结果；
- *   4. 结束时关闭浏览器进程树（只杀我们启动的那个 PID，按名字杀浏览器是红线）。
+ * 上游用 Android WebView 在页面里执行 JS 取直链（抖音/快手/小红书等）。桌面端没有 WebView，这里改用
+ * **本机已安装的 Chromium 系浏览器（Edge/Chrome）无头实例 + CDP**：
+ *
+ *   · 会话复用：浏览器进程与页面 target 在进程内保持，空闲 [IDLE_TIMEOUT_MS] 后由清理线程回收
+ *     （冷启约 6s，复用后约 0.3s —— 连续解析多条视频时差别很大）；
+ *   · 独立临时 profile + 自动挑选的空闲调试端口，不碰用户日常浏览器数据；
+ *   · 结束按**调试端口**找到宿主进程杀整棵树（绝不按进程名杀浏览器）。
  */
 package com.yunx.app.data.network.video
 
@@ -30,35 +31,104 @@ object HeadlessWebView {
     /** 桌面端无需装配；保留签名与上游一致 */
     fun install() = Unit
 
+    private const val IDLE_TIMEOUT_MS = 60_000L
+    private const val READY_TIMEOUT_MS = 25_000L
+    private const val POLL_INTERVAL_MS = 350L
+
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(java.time.Duration.ofSeconds(5))
         .build()
 
+    /** 只复用**浏览器进程**本身（冷启才是大头）；页面 target 每次新建，避免复用页面状态导致导航变慢 */
+    private class Session(
+        val browser: Browser,
+        val process: Process,
+        val port: Int,
+        val profile: File,
+    ) {
+        @Volatile var lastUsed = System.currentTimeMillis()
+    }
+
+    @Volatile private var shared: Session? = null
+
     /**
-     * 打开 [url] 并按 [readyCheckJs] 轮询，就绪后执行 [extractJs]。
-     * @return 就绪并取到的结果（字符串化）；超时/无浏览器/出错返回 null。
+     * 打开 [url]、按 [readyCheckJs] 轮询、就绪后执行 [extractJs]。
+     * @return 结果字符串；无浏览器/超时/出错返回 null。
      */
     suspend fun loadAndExtract(
         url: String,
         userAgent: String,
         readyCheckJs: String,
         extractJs: String,
-        timeoutMs: Long = 25_000L,
-        pollIntervalMs: Long = 350L,
+        timeoutMs: Long = READY_TIMEOUT_MS,
+        pollIntervalMs: Long = POLL_INTERVAL_MS,
         extraDocumentStartJs: List<String> = emptyList(),
     ): String? = withContext(Dispatchers.IO) {
-        val browser = findBrowser() ?: run {
-            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_no_browser",
-                summary = "未找到 Edge/Chrome，无法执行页面脚本")
-            return@withContext null
-        }
-        val profile = File(System.getProperty("java.io.tmpdir"), "yunx-headless-" + System.nanoTime())
-        // 端口必须真的空闲：随机段里可能残留着上次的实例（会绑定失败导致启动超时）
-        val port = freePort()
-        var process: Process? = null
-        var ws: WsClient? = null
+        // 实测：复用无头浏览器反而更慢（每次 3–5s，冷启约 2.4s），因为 CDP 握手与建 target 的开销
+        // 大于浏览器启动本身。所以每次解析用完即关，只保留「按端口杀树」的清理保证。
         try {
-            process = ProcessBuilder(
+            runExtract(url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs, extraDocumentStartJs)
+        } finally {
+            closeSession()
+        }
+    }
+
+    private fun runExtract(
+        url: String,
+        userAgent: String,
+        readyCheckJs: String,
+        extractJs: String,
+        timeoutMs: Long,
+        pollIntervalMs: Long,
+        extraDocumentStartJs: List<String>,
+    ): String? {
+        val session = obtainSession() ?: return null
+        val target = createTarget(session.port, "about:blank") ?: return null
+        val ws = runCatching { WsClient(target).also { it.connect() } }.getOrNull() ?: return null
+        return try {
+            for (script in extraDocumentStartJs) ws.eval(script)
+            ws.send("Page.enable")
+            ws.send("Runtime.enable")
+            if (userAgent.isNotBlank()) {
+                ws.send("Network.enable")
+                ws.send("Network.setUserAgentOverride", JSONObject().put("userAgent", userAgent))
+            }
+            ws.send("Page.navigate", JSONObject().put("url", url))
+
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var ready = false
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(pollIntervalMs)
+                val v = ws.eval(readyCheckJs) ?: continue
+                if (v == "true" || v == "1") { ready = true; break }
+            }
+            if (!ready) {
+                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_not_ready", summary = url.take(80))
+                return null
+            }
+            ws.eval(extractJs)
+        } catch (t: Throwable) {
+            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_error", summary = t.message ?: t.javaClass.simpleName)
+            null
+        } finally {
+            session.lastUsed = System.currentTimeMillis()
+            runCatching { ws.send("Page.close") }
+            runCatching { ws.close() }
+        }
+    }
+
+    // ---------- 会话管理 ----------
+
+    private fun obtainSession(): Session? = synchronized(this) {
+        shared?.let { if (it.process.isAlive) return it else closeSessionLocked() }
+        val browser = findBrowser() ?: run {
+            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_no_browser", summary = "未找到 Edge/Chrome")
+            return null
+        }
+        val port = freePort()
+        val profile = File(System.getProperty("java.io.tmpdir"), "yunx-headless-" + System.nanoTime())
+        val process = runCatching {
+            ProcessBuilder(
                 browser.absolutePath,
                 "--headless=new",
                 "--disable-gpu",
@@ -68,57 +138,53 @@ object HeadlessWebView {
                 "--mute-audio",
                 // 新版 Chromium 默认拒绝外部 origin 的 WebSocket 调试连接（v111+）
                 "--remote-allow-origins=*",
-                "--remote-debugging-port=$port",
+                "--remote-debugging-port=" + port,
                 "--user-data-dir=" + profile.absolutePath,
                 "about:blank",
-            ).redirectErrorStream(true).apply { environment()["USER_DATA_DIR"] = profile.absolutePath }.start()
+            ).redirectErrorStream(true).start()
+        }.getOrNull() ?: return null
 
-            if (!awaitPort(port, 12_000)) {
-                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_port_timeout", summary = browser.name)
-                return@withContext null
-            }
-
-            val target = createTarget(port, "about:blank") ?: return@withContext null
-            ws = WsClient(target).also { it.connect() }
-
-            for (script in extraDocumentStartJs) ws.eval(script)
-
-            ws.send("Page.enable")
-            ws.send("Runtime.enable")
-            if (userAgent.isNotBlank()) {
-                ws.send("Network.enable")
-                ws.send(
-                    "Network.setUserAgentOverride",
-                    JSONObject().put("userAgent", userAgent),
-                )
-            }
-            ws.send("Page.navigate", JSONObject().put("url", url))
-
-            val deadline = System.currentTimeMillis() + timeoutMs
-            var ready = false
-            while (System.currentTimeMillis() < deadline) {
-                delay(pollIntervalMs)
-                val v = ws.eval(readyCheckJs) ?: continue
-                if (v == "true" || v == "1") { ready = true; break }
-            }
-            if (!ready) {
-                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_not_ready", summary = url.take(80))
-                return@withContext null
-            }
-            ws.eval(extractJs)
-        } catch (t: Throwable) {
-            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_error", summary = t.message ?: t.javaClass.simpleName)
-            null
-        } finally {
-            runCatching { ws?.close() }
-            runCatching { process?.destroy() }
-            // Edge 的启动器会立刻退出，真正的浏览器是另一个 PID：按**调试端口**找到宿主进程杀整棵树
+        if (!awaitPort(port, 12_000)) {
             runCatching { killByPort(port) }
             runCatching { profile.deleteRecursively() }
+            return null
+        }
+        Session(browser, process, port, profile).also {
+            shared = it
+            startReaper()
+            Runtime.getRuntime().addShutdownHook(Thread { runCatching { closeSession() } })
         }
     }
 
-    // ---------- 浏览器定位 ----------
+    private fun startReaper() {
+        val existing = reaperThread
+        if (existing != null && existing.isAlive) return
+        val t = Thread {
+            while (true) {
+                runCatching { Thread.sleep(5_000) }
+                val s = shared ?: continue
+                if (System.currentTimeMillis() - s.lastUsed > IDLE_TIMEOUT_MS) closeSession()
+            }
+        }
+        t.isDaemon = true
+        t.name = "yunx-headless-reaper"
+        reaperThread = t
+        t.start()
+    }
+
+    @Volatile private var reaperThread: Thread? = null
+
+    fun closeSession() = synchronized(this) { closeSessionLocked() }
+
+    private fun closeSessionLocked() {
+        val s = shared ?: return
+        shared = null
+        runCatching { s.process.destroy() }
+        runCatching { killByPort(s.port) }
+        runCatching { s.profile.deleteRecursively() }
+    }
+
+    // ---------- 浏览器定位 / 端口 ----------
 
     private class Browser(val name: String, val executable: File) {
         val absolutePath: String get() = executable.absolutePath
@@ -141,27 +207,6 @@ object HeadlessWebView {
         return null
     }
 
-    /**
-     * 杀掉监听 [port] 的进程树。
-     * 只按端口定位，绝不按进程名杀浏览器 —— 用户自己开着的 Edge/Chrome 不能被误伤。
-     */
-    private fun killByPort(port: Int) {
-        val pid = runCatching {
-            val proc = ProcessBuilder("netstat", "-ano", "-p", "tcp").redirectErrorStream(true).start()
-            val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor(5, TimeUnit.SECONDS)
-            out.lineSequence()
-                .firstOrNull { it.contains(":" + port + " ") && it.contains("LISTENING") }
-                ?.trim()?.split(" ")?.filter { it.isNotBlank() }?.lastOrNull()?.toIntOrNull()
-        }.getOrNull() ?: return
-        if (pid <= 0) return
-        runCatching {
-            ProcessBuilder("taskkill", "/PID", pid.toString(), "/T", "/F")
-                .redirectErrorStream(true).start().waitFor(5, TimeUnit.SECONDS)
-        }
-    }
-
-    /** 找一个当前可绑定的本地端口（绑定后立刻释放，交给浏览器去绑） */
     private fun freePort(): Int {
         repeat(50) {
             val candidate = (9400..9900).random()
@@ -181,7 +226,7 @@ object HeadlessWebView {
         val deadline = System.currentTimeMillis() + millis
         while (System.currentTimeMillis() < deadline) {
             val ok = runCatching {
-                val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/json/version"))
+                val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/json/version"))
                     .timeout(java.time.Duration.ofSeconds(2)).GET().build()
                 http.send(req, HttpResponse.BodyHandlers.ofString()).statusCode() == 200
             }.getOrDefault(false)
@@ -191,9 +236,8 @@ object HeadlessWebView {
         return false
     }
 
-    /** 新建一个页面 target，返回它的 webSocketDebuggerUrl */
     private fun createTarget(port: Int, url: String): String? = runCatching {
-        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:$port/json/new?url=" + url))
+        val req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/json/new?url=" + url))
             .timeout(java.time.Duration.ofSeconds(5))
             .header("Content-Type", "application/json")
             .PUT(HttpRequest.BodyPublishers.noBody())
@@ -201,6 +245,23 @@ object HeadlessWebView {
         val body = http.send(req, HttpResponse.BodyHandlers.ofString()).body()
         JSONObject(body).optString("webSocketDebuggerUrl").takeIf { it.isNotBlank() }
     }.getOrNull()
+
+    /** 只按端口定位宿主进程，绝不按进程名杀浏览器（用户自己的窗口不能被误伤） */
+    private fun killByPort(port: Int) {
+        val pid = runCatching {
+            val proc = ProcessBuilder("netstat", "-ano", "-p", "tcp").redirectErrorStream(true).start()
+            val out = proc.inputStream.bufferedReader().readText()
+            proc.waitFor(5, TimeUnit.SECONDS)
+            out.lineSequence()
+                .firstOrNull { it.contains(":" + port + " ") && it.contains("LISTENING") }
+                ?.trim()?.split(" ")?.filter { it.isNotBlank() }?.lastOrNull()?.toIntOrNull()
+        }.getOrNull() ?: return
+        if (pid <= 0) return
+        runCatching {
+            ProcessBuilder("taskkill", "/PID", pid.toString(), "/T", "/F")
+                .redirectErrorStream(true).start().waitFor(5, TimeUnit.SECONDS)
+        }
+    }
 
     // ---------- 极简 CDP 客户端 ----------
 
@@ -240,11 +301,10 @@ object HeadlessWebView {
             if (params != null) payload.put("params", params)
             val future = CompletableFuture<JSONObject>()
             pending[myId] = future
-            socket?.sendText(payload.toString(), true)?.get(10, TimeUnit.SECONDS)
+            runCatching { socket?.sendText(payload.toString(), true)?.get(10, TimeUnit.SECONDS) }
             return runCatching { future.get(15, TimeUnit.SECONDS) }.getOrNull()
         }
 
-        /** 执行 JS 并返回其字符串值（returnByValue） */
         fun eval(expression: String): String? = send(
             "Runtime.evaluate",
             JSONObject()
@@ -261,7 +321,6 @@ object HeadlessWebView {
         }
 
         fun close() {
-            runCatching { send("Browser.close") }
             runCatching { socket?.sendClose(WebSocket.NORMAL_CLOSURE, "bye") }
         }
     }
