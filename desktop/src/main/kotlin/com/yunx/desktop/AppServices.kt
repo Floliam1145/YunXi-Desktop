@@ -12,6 +12,7 @@ import com.yunx.app.data.security.FileCredentialCipher
 import com.yunx.desktop.app.CloudDriveController
 import com.yunx.desktop.app.DriveAccountStore
 import com.yunx.desktop.app.DriveLogin
+import com.yunx.desktop.app.RecentResolveStore
 import com.yunx.desktop.app.ResolveController
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
@@ -76,6 +77,8 @@ class AppServices {
 
     private val taskFile = File(dataDir(), "download_tasks.json")
     val taskDao = JsonDownloadTaskStore(taskFile)
+    /** 解析页「最近解析」记录（手动删除，不自动裁剪） */
+    val recentResolves = RecentResolveStore(File(dataDir(), "recent_resolves.json"))
 
     val downloadManager: DownloadManager by lazy {
         DownloadManager(

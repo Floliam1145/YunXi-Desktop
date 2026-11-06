@@ -81,9 +81,20 @@ fun DownloadScreen(services: AppServices, snackbar: SnackbarHostState) {
                 Text("暂无下载任务", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
+            val ongoing = tasks.filter { it.status != DownloadTaskEntity.STATUS_COMPLETED }
+            val completed = tasks.filter { it.status == DownloadTaskEntity.STATUS_COMPLETED }
             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(tasks, key = { it.id }) { t ->
-                    DownloadTaskRow(services, t, stats[t.id]?.speed, snackbar)
+                if (ongoing.isNotEmpty()) {
+                    item(key = "header-ongoing") { SectionHeader("进行中 · " + ongoing.size) }
+                    items(ongoing, key = { it.id }) { t ->
+                        DownloadTaskRow(services, t, stats[t.id]?.speed, snackbar)
+                    }
+                }
+                if (completed.isNotEmpty()) {
+                    item(key = "header-completed") { SectionHeader("已完成 · " + completed.size) }
+                    items(completed, key = { it.id }) { t ->
+                        DownloadTaskRow(services, t, stats[t.id]?.speed, snackbar)
+                    }
                 }
             }
         }
@@ -101,16 +112,42 @@ private fun DownloadTaskRow(
     var preview by remember { mutableStateOf<File?>(null) }
     val active = t.status == DownloadTaskEntity.STATUS_DOWNLOADING || t.status == DownloadTaskEntity.STATUS_PENDING
     val fraction = if (t.totalSize > 0) (t.downloadedSize.toFloat() / t.totalSize).coerceIn(0f, 1f) else 0f
-    Card(Modifier.fillMaxWidth(), elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)) {
-        Column(Modifier.padding(12.dp)) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = YunxTokens.CardShape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = YunxTokens.ListRowMinHeight)
+                .padding(YunxTokens.CardPadding)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(t.fileName, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
                     Spacer(Modifier.height(2.dp))
                     Text(statusText(t, speedBps), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 }
-                if (t.status == DownloadTaskEntity.STATUS_COMPLETED) {
+                if (t.status != DownloadTaskEntity.STATUS_COMPLETED) {
+                    when (t.status) {
+                        DownloadTaskEntity.STATUS_DOWNLOADING, DownloadTaskEntity.STATUS_PENDING ->
+                            TextButton(onClick = { services.downloadManager.pause(t.id) }) { Text("暂停") }
+                        else ->
+                            TextButton(onClick = { services.downloadManager.start(t.id) }) { Text("继续") }
+                    }
+                    Spacer(Modifier.width(6.dp))
+                    TextButton(onClick = { scope.launch { services.downloadManager.remove(t.id, deleteLocal = false) } }) { Text("删除") }
+                }
+            }
+            if (t.status == DownloadTaskEntity.STATUS_COMPLETED) {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     if (isPreviewableImage(t.savePath)) {
                         OutlinedButton(onClick = { preview = File(t.savePath) }) { Text("预览") }
                         Spacer(Modifier.width(6.dp))
@@ -118,15 +155,6 @@ private fun DownloadTaskRow(
                     Button(onClick = {
                         runCatching { Desktop.getDesktop().open(File(t.savePath).parentFile ?: File(t.savePath)) }
                     }) { Text("打开目录") }
-                    Spacer(Modifier.width(6.dp))
-                    TextButton(onClick = { scope.launch { services.downloadManager.remove(t.id, deleteLocal = false) } }) { Text("删除") }
-                } else {
-                    when (t.status) {
-                        DownloadTaskEntity.STATUS_DOWNLOADING, DownloadTaskEntity.STATUS_PENDING ->
-                            TextButton(onClick = { services.downloadManager.pause(t.id) }) { Text("暂停") }
-                        else ->
-                            TextButton(onClick = { services.downloadManager.start(t.id) }) { Text("继续") }
-                    }
                     Spacer(Modifier.width(6.dp))
                     TextButton(onClick = { scope.launch { services.downloadManager.remove(t.id, deleteLocal = false) } }) { Text("删除") }
                 }

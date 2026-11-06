@@ -11,13 +11,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -56,6 +59,8 @@ import com.yunx.app.data.network.SharePlatform
 import com.yunx.app.data.network.model.ShareFile
 import com.yunx.desktop.AppServices
 import com.yunx.desktop.app.DriveId
+import com.yunx.desktop.app.RecentResolve
+import com.yunx.desktop.app.ResolveController
 import com.yunx.desktop.app.ResolvedDownload
 import com.yunx.desktop.app.formatSize
 import com.yunx.desktop.app.formatSpeedText
@@ -95,6 +100,23 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
         }
     }
 
+    // 解析成功（share 非空）即记一条「最近解析」；视频解析不进记录
+    val shareOk = r.share
+    LaunchedEffect(shareOk?.session) {
+        if (shareOk != null) {
+            services.recentResolves.record(
+                link = r.rootLink,
+                pwd = pwd,
+                title = shareOk.session.title,
+                platform = sharePlatformLabel(shareOk.platform),
+            )
+        }
+    }
+
+    // 浏览分享/视频/GitHub 结果时把空间让给结果区，不显示「最近解析」
+    val browsing = r.share != null || r.video != null || r.ghReleases != null ||
+        r.videoLoading || r.ghLoading
+
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         r.error?.let { e ->
             ErrorBanner(e) { r.consumeError() }
@@ -106,97 +128,14 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
         }
 
         if (r.share == null) {
-            clipOffer?.let { offer ->
-                Surface(
-                    shape = RoundedCornerShape(8),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("检测到剪贴板里的分享链接", Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = {
-                            link = offer
-                            pwd = ShareLinkParser.parse(offer)?.pwd.orEmpty()
-                            clipOffer = null
-                            r.resolve(offer, ShareLinkParser.parse(offer)?.pwd)
-                        }) { Text("立即解析") }
-                        TextButton(onClick = { clipOffer = null }) { Text("忽略") }
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-            }
-            OutlinedTextField(
-                value = link,
-                onValueChange = { link = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("粘贴网盘分享链接（也支持整段分享文案）") },
-                supportingText = { Text("支持：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘") },
-                minLines = 2,
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = {
-                    val text = clipboardText()
-                    if (text.isNullOrBlank()) {
-                        scope.launch { snackbar.showSnackbar("剪贴板里没有文本") }
-                    } else {
-                        link = text
-                        val p = ShareLinkParser.parse(text)
-                        p?.pwd?.let { pwd = it }
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                if (p == null) "已粘贴，但没识别出支持的分享链接"
-                                else "已识别：" + sharePlatformLabel(p.platform) +
-                                    (p.pwd?.let { "，提取码 $it" } ?: "（无需提取码）")
-                            )
-                        }
-                    }
-                }) { Text("从剪贴板粘贴") }
-                Spacer(Modifier.width(12.dp))
-                LinkRecognizeHint(link, Modifier.weight(1f))
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = pwd,
-                    onValueChange = { pwd = it },
-                    modifier = Modifier.weight(1f),
-                    singleLine = true,
-                    label = { Text("提取码（可选）") },
-                )
-                Spacer(Modifier.width(12.dp))
-                Button(onClick = {
-                    // GitHub 链接走独立解析器（不是网盘分享），直链直接入队下载
-                    // 先看是不是视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）
-                    if (com.yunx.app.data.network.video.VideoLinkParser.parse(link.trim()) != null) {
-                        r.parseVideo(link.trim())
-                    } else when (val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())) {
-                        // 直链：直接入队下载
-                        is com.yunx.app.data.network.GitHubLinkType.DirectFile -> scope.launch {
-                            val (ok, msg) = r.downloadGitHub(link.trim()) { url, name ->
-                                services.downloadManager.enqueue(
-                                    url = url,
-                                    fileName = name,
-                                    platform = com.yunx.app.data.download.DownloadPlatform.GITHUB,
-                                )
-                            }
-                            snackbar.showSnackbar(msg)
-                        }
-                        // 仓库：打开 release 浏览
-                        is com.yunx.app.data.network.GitHubLinkType.Repository -> r.openGitHubRepo(gh.owner, gh.repo)
-                        is com.yunx.app.data.network.GitHubLinkType.Account -> scope.launch {
-                            snackbar.showSnackbar("这是 GitHub 用户主页，请粘贴仓库或文件链接")
-                        }
-                        null -> r.resolve(link, pwd.ifBlank { null })
-                    }
-                }, enabled = link.isNotBlank() && !r.loading) {
-                    if (r.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text("解析")
-                }
-                if (link.isNotBlank()) {
-                    Spacer(Modifier.width(4.dp))
-                    TextButton(onClick = { link = ""; pwd = "" }) { Text("清空") }
+            if (browsing) {
+                // 浏览视频 / GitHub 结果：与改动前一致，不套滚动容器
+                ResolveInputArea(services, r, link, { link = it }, pwd, { pwd = it }, clipOffer, { clipOffer = it }, snackbar, scope)
+            } else {
+                // 首页态：整页可滚动，窄窗下能滚到历史区块底部
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    ResolveInputArea(services, r, link, { link = it }, pwd, { pwd = it }, clipOffer, { clipOffer = it }, snackbar, scope)
+                    RecentResolveSection(services) { item -> link = item.link; pwd = item.pwd }
                 }
             }
             // ---------- 视频解析结果 ----------
@@ -357,6 +296,142 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
     }
 }
 
+/** 输入区：剪贴板提示 + 链接输入 + 粘贴/解析按钮（首页态与视频/GitHub 浏览态共用） */
+@Composable
+private fun ResolveInputArea(
+    services: AppServices,
+    r: ResolveController,
+    link: String,
+    onLink: (String) -> Unit,
+    pwd: String,
+    onPwd: (String) -> Unit,
+    clipOffer: String?,
+    onClipOffer: (String?) -> Unit,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+) {
+    clipOffer?.let { offer ->
+        Surface(
+            shape = RoundedCornerShape(8),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("检测到剪贴板里的分享链接", Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = {
+                    onLink(offer)
+                    onPwd(ShareLinkParser.parse(offer)?.pwd.orEmpty())
+                    onClipOffer(null)
+                    r.resolve(offer, ShareLinkParser.parse(offer)?.pwd)
+                }) { Text("立即解析") }
+                TextButton(onClick = { onClipOffer(null) }) { Text("忽略") }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+    }
+    OutlinedTextField(
+        value = link,
+        onValueChange = onLink,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("粘贴网盘分享链接（也支持整段分享文案）") },
+        supportingText = { Text("支持：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘") },
+        minLines = 2,
+    )
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = {
+            val text = clipboardText()
+            if (text.isNullOrBlank()) {
+                scope.launch { snackbar.showSnackbar("剪贴板里没有文本") }
+            } else {
+                onLink(text)
+                val p = ShareLinkParser.parse(text)
+                p?.pwd?.let { onPwd(it) }
+                scope.launch {
+                    snackbar.showSnackbar(
+                        if (p == null) "已粘贴，但没识别出支持的分享链接"
+                        else "已识别：" + sharePlatformLabel(p.platform) +
+                            (p.pwd?.let { "，提取码 $it" } ?: "（无需提取码）")
+                    )
+                }
+            }
+        }) { Text("从剪贴板粘贴") }
+        Spacer(Modifier.width(12.dp))
+        LinkRecognizeHint(link, Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = pwd,
+            onValueChange = onPwd,
+            modifier = Modifier.weight(1f),
+            singleLine = true,
+            label = { Text("提取码（可选）") },
+        )
+        Spacer(Modifier.width(12.dp))
+        Button(onClick = {
+            // GitHub 链接走独立解析器（不是网盘分享），直链直接入队下载
+            // 先看是不是视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）
+            if (com.yunx.app.data.network.video.VideoLinkParser.parse(link.trim()) != null) {
+                r.parseVideo(link.trim())
+            } else when (val gh = com.yunx.app.data.network.GitHubLinkParser.parse(link.trim())) {
+                // 直链：直接入队下载
+                is com.yunx.app.data.network.GitHubLinkType.DirectFile -> scope.launch {
+                    val (ok, msg) = r.downloadGitHub(link.trim()) { url, name ->
+                        services.downloadManager.enqueue(
+                            url = url,
+                            fileName = name,
+                            platform = com.yunx.app.data.download.DownloadPlatform.GITHUB,
+                        )
+                    }
+                    snackbar.showSnackbar(msg)
+                }
+                // 仓库：打开 release 浏览
+                is com.yunx.app.data.network.GitHubLinkType.Repository -> r.openGitHubRepo(gh.owner, gh.repo)
+                is com.yunx.app.data.network.GitHubLinkType.Account -> scope.launch {
+                    snackbar.showSnackbar("这是 GitHub 用户主页，请粘贴仓库或文件链接")
+                }
+                null -> r.resolve(link, pwd.ifBlank { null })
+            }
+        }, enabled = link.isNotBlank() && !r.loading) {
+            if (r.loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+            Text("解析")
+        }
+        if (link.isNotBlank()) {
+            Spacer(Modifier.width(4.dp))
+            TextButton(onClick = { onLink(""); onPwd("") }) { Text("清空") }
+        }
+    }
+}
+
+/** 最近解析：卡片高度随条目自适应（最多展示 6 条），分隔线只画在条与条之间 */
+@Composable
+private fun RecentResolveSection(services: AppServices, onPick: (RecentResolve) -> Unit) {
+    val recent = services.recentResolves.items
+    if (recent.isEmpty()) return
+    val shown = recent.take(6)
+    Spacer(Modifier.height(YunxTokens.SectionSpacing))
+    SectionHeader(
+        title = "最近解析 · " + recent.size,
+        trailing = {
+            TextButton(onClick = { services.recentResolves.clear() }) { Text("清空") }
+        },
+    )
+    Card(Modifier.fillMaxWidth(), shape = YunxTokens.CardShape) {
+        Column(Modifier.fillMaxWidth()) {
+            shown.forEachIndexed { index, item ->
+                RecentResolveRow(
+                    item = item,
+                    onClick = { onPick(item) },
+                    onDelete = { services.recentResolves.remove(item.link) },
+                )
+                if (index < shown.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 8.dp))
+            }
+        }
+    }
+}
+
 /** 按关键字过滤 + 排序分享列表：文件夹优先，其余按所选键（时间缺失时退回名称） */
 private fun visibleFiles(src: List<ShareFile>, query: String, sortKey: Int, desc: Boolean): List<ShareFile> {
     val filtered = if (query.isBlank()) src else src.filter { it.fname.contains(query, ignoreCase = true) }
@@ -420,6 +495,51 @@ private fun sharePlatformLabel(p: SharePlatform): String = when (p) {
     SharePlatform.PAN115 -> "115网盘"; SharePlatform.GUANGYA -> "光鸭云盘"
     SharePlatform.LANZOU -> "蓝奏云"; SharePlatform.ILANZOU -> "蓝奏云优享版"
     else -> "其他网盘"
+}
+
+/** 最近解析的一行：点整行回填输入框，右侧「删除」不触发行点击 */
+@Composable
+private fun RecentResolveRow(item: RecentResolve, onClick: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = YunxTokens.ListRowMinHeight)
+            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                item.title.ifBlank { linkSummary(item.link) },
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+            )
+            Text(
+                listOf(item.platform, relativeTime(item.time)).filter { it.isNotBlank() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        TextButton(onClick = onDelete) { Text("删除") }
+    }
+}
+
+/** 标题为空时的兜底：去掉协议，超 48 字符截断 */
+private fun linkSummary(link: String): String {
+    val bare = link.substringAfter("://", link)
+    return if (bare.length > 48) bare.take(48) + "…" else bare
+}
+
+/** 相对时间：刚刚 / n 分钟前 / n 小时前 / n 天前；超过 7 天显示 yyyy-MM-dd */
+private fun relativeTime(time: Long): String {
+    if (time <= 0L) return ""
+    val diff = System.currentTimeMillis() - time
+    if (diff < 60_000L) return "刚刚"
+    val minutes = diff / 60_000L
+    return when {
+        minutes < 60 -> "$minutes 分钟前"
+        minutes < 60 * 24 -> "${minutes / 60} 小时前"
+        minutes < 60 * 24 * 7 -> "${minutes / (60 * 24)} 天前"
+        else -> java.text.SimpleDateFormat("yyyy-MM-dd").format(java.util.Date(time))
+    }
 }
 
 @Composable

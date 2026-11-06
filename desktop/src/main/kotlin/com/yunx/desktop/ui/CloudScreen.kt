@@ -1,7 +1,7 @@
 /*
  * YunX Desktop - AGPL-3.0.
  * 网盘页（合并了原「云盘」与「账号」两个页面），与上游一样是两级结构：
- *   一级：网盘列表 —— 每张卡片显示登录状态，卡上有「网页登录 / 登录 / 退出」；
+ *   一级：网盘列表 —— 每张卡片显示登录状态，操作收在右上角「…」菜单里；
  *         点卡片进入该网盘的文件浏览（未登录则先弹登录框）
  *   二级：该网盘的文件浏览（← 返回网盘列表 / 面包屑 / 刷新 / 逐项与递归下载）
  */
@@ -29,7 +29,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -73,7 +77,7 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
     if (opened == null) {
         // ---------------- 一级：网盘列表 ----------------
         Column(Modifier.fillMaxSize().padding(16.dp)) {
-            Text("登录后点卡片即可浏览该网盘的文件；卡上可直接登录 / 退出",
+            Text("登录后点卡片即可浏览该网盘的文件；点卡片右上角「⋮」可登录 / 退出",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -167,11 +171,13 @@ private fun PlatformCard(
     onWebLogin: () -> Unit,
     onLogout: () -> Unit,
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth().clickable(enabled = !busy) { onOpen() },
+        shape = YunxTokens.CardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(YunxTokens.CardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 // 图标与标题同排（手机版也是这个排布）
                 PlatformLogo(PlatformLogos.keyOfDrive(drive.name), size = 30.dp)
@@ -190,17 +196,33 @@ private fun PlatformCard(
                     Text("浏览 ›", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary)
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                // 有网页登录方案的平台才给入口（新平台暂无，避免出现点了没反应的按钮）
-                if (supportsWebLogin(drive)) {
-                    OutlinedButton(onClick = onWebLogin, enabled = !busy) { Text("网页登录") }
-                }
-                if (loggedIn) {
-                    OutlinedButton(onClick = onLogout, enabled = !busy) { Text("退出") }
-                } else {
-                    Button(onClick = onLogin, enabled = !busy) { Text("登录") }
+                // 操作收进右上角「…」，窄窗口下不再挤一排按钮
+                Box {
+                    IconButton(onClick = { menuOpen = true }, enabled = !busy) {
+                        Icon(YunxIcons.More, contentDescription = "更多")
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (supportsWebLogin(drive)) {
+                            DropdownMenuItem(
+                                text = { Text("网页登录") },
+                                enabled = !busy,
+                                onClick = { menuOpen = false; onWebLogin() },
+                            )
+                        }
+                        if (loggedIn) {
+                            DropdownMenuItem(
+                                text = { Text("退出") },
+                                enabled = !busy,
+                                onClick = { menuOpen = false; onLogout() },
+                            )
+                        } else {
+                            DropdownMenuItem(
+                                text = { Text("登录") },
+                                enabled = !busy,
+                                onClick = { menuOpen = false; onLogin() },
+                            )
+                        }
+                    }
                 }
             }
         }

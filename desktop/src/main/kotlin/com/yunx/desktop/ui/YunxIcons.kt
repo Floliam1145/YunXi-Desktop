@@ -41,6 +41,14 @@ object YunxIcons {
         )
     }
 
+    /** 更多：竖三点 */
+    val More: ImageVector by lazy {
+        materialIcon(
+            "YunxMore",
+            "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"
+        )
+    }
+
     /** 解析：链接（分享链接解析） */
     val Link: ImageVector by lazy {
         materialIcon(
