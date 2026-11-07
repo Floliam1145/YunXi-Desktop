@@ -503,3 +503,19 @@
   长列表被大幅缩放时的重绘与模糊感一并减轻
 - 注：`ContentTransform.sizeTransform` 属性在 Kotlin 侧是 internal（JVM 有 setter），
   只能通过构造函数传入；`using()` 在 1.8.2 不存在
+
+#### 第三十四阶段：首次进入账号页的卡顿
+
+- 实测：应用冷启动到窗口出现约 2.3s（JVM + Skiko 冷启动，属正常范围），启动时的更新检查本就在
+  `LaunchedEffect + Dispatchers.IO` 里，不挡窗口；进网盘页有 `CircularProgressIndicator` 反馈
+- 真正的卡点在「视频平台」分区：`LaunchedEffect(Unit) { for (p in VideoPlatform.entries) refreshVideoState(...) }`
+  是**串行**的，小红书/哔哩哔哩/Pixiv 会各发一次 `validateCookie` 网络请求，要排队等 3 次往返
+- 改为 `coroutineScope { entries.forEach { launch { refreshVideoState(...) } } }` 并发校验；
+  每次校验包 `withTimeoutOrNull(8_000)`，超时按「无法校验」处理（显示「已登录」不带昵称），
+  不会永久停在「校验中…」
+- 「乐观显示」：读到本地 Cookie 非空时先立即置 `LoggedIn(null)`（直接显示「已登录」），
+  再后台校验拿昵称；明确失效才置 `Expired`。首帧最多闪一次「校验中…」
+- 状态写入统一经 `withContext(Dispatchers.Main)`，避免后台线程写 Compose 状态
+
+真机实测：注入假 Cookie（哔哩哔哩 + 小红书）后进入账号页，两个平台的校验并发完成，
+哔哩哔哩正确显示「Cookie 已失效，请重新登录」，小红书按其探测逻辑显示「已登录」。

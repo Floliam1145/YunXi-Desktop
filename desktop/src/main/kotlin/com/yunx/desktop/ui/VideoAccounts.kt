@@ -46,7 +46,11 @@ import com.yunx.app.data.network.video.VideoParsers
 import com.yunx.app.data.network.video.VideoPlatform
 import com.yunx.app.data.repository.VideoAccountRepository
 import com.yunx.desktop.AppServices
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 单个视频平台的登录态（分区内缓存） */
 private sealed interface VideoLoginState {
@@ -64,35 +68,40 @@ private sealed interface VideoLoginState {
     data object Expired : VideoLoginState
 }
 
-/** 读一次该平台登录态；网络校验在 IO 侧由解析器自己切，这里只负责串行与错误兜底 */
+/** 单平台校验的最长等待；超时按「无法校验」处理，不把卡片挂在「校验中…」 */
+private const val VALIDATE_TIMEOUT_MS = 8_000L
+
+/** 读一次该平台登录态：先乐观显示「已登录」，再后台校验昵称（各平台并发调用，互不等待） */
 private suspend fun refreshVideoState(
     repo: VideoAccountRepository,
     platform: VideoPlatform,
     publish: (VideoLoginState) -> Unit,
 ) {
+    // states 是 Compose 状态表，写入统一回主线程
+    suspend fun emit(state: VideoLoginState) = withContext(Dispatchers.Main) { publish(state) }
+
     if (!platform.needsLogin) {
-        publish(VideoLoginState.Anonymous)
+        emit(VideoLoginState.Anonymous)
         return
     }
-    publish(VideoLoginState.Checking)
     val cookie = runCatching { repo.activeCookie(platform) }.getOrDefault("")
     if (cookie.isBlank()) {
-        publish(VideoLoginState.LoggedOut)
+        emit(VideoLoginState.LoggedOut)
         return
     }
+    // 有 Cookie 就先算已登录，昵称等校验回来再补，避免整页先停在「校验中…」
+    emit(VideoLoginState.LoggedIn(null))
     // 没有解析器 → 无从校验，只能认为已存凭证
-    val parser = VideoParsers.of(platform)
-    if (parser == null) {
-        publish(VideoLoginState.LoggedIn(null))
-        return
+    val parser = VideoParsers.of(platform) ?: return
+    // 超时 / 抛异常（网络 / 接口失败）≠ 凭证失效：都按「无法校验」处理，保持「已登录」无昵称
+    val checked: Result<String?>? = withTimeoutOrNull(VALIDATE_TIMEOUT_MS) {
+        runCatching { parser.validateCookie(cookie) }
     }
-    // 校验抛异常（网络 / 接口失败）≠ 凭证失效：按「无法校验」处理，不冒泡
-    val checked = runCatching { parser.validateCookie(cookie) }
-    val nickname = checked.getOrNull()
-    publish(
+    emit(
         when {
+            checked == null -> VideoLoginState.LoggedIn(null)
             checked.isFailure -> VideoLoginState.LoggedIn(null)
-            nickname != null -> VideoLoginState.LoggedIn(nickname)
+            checked.getOrNull() != null -> VideoLoginState.LoggedIn(checked.getOrNull())
             // 校验明确返回 null = 该 Cookie 已失效，不再谎报「已登录」
             else -> VideoLoginState.Expired
         }
@@ -110,8 +119,12 @@ fun VideoAccountsSection(services: AppServices, snackbar: SnackbarHostState) {
     var manualFor by remember { mutableStateOf<VideoPlatform?>(null) }
 
     LaunchedEffect(Unit) {
-        // 每平台一次；未登录的平台不发网络请求
-        for (p in VideoPlatform.entries) refreshVideoState(repo, p) { states[p] = it }
+        // 8 个平台并发校验：总耗时≈最慢的一个；未登录的平台不发网络请求
+        coroutineScope {
+            VideoPlatform.entries.forEach { p ->
+                launch { refreshVideoState(repo, p) { states[p] = it } }
+            }
+        }
     }
 
     SectionHeader("视频平台")
