@@ -74,6 +74,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.heightIn
@@ -98,6 +100,8 @@ fun main() = application {
         windowRef?.let { w ->
             val guard = com.yunx.desktop.app.EdgeAutoHide(w) { services.settings.edgeAutoHide }
             guard.start()
+            // 夹紧 + 吸附：传 guard 以便收起态（窗口在屏幕外）直接跳过
+            com.yunx.desktop.app.WindowSnap(w, guard).start()
         }
     }
 
@@ -444,6 +448,8 @@ private fun YunxNavBar(current: Tab, onSelect: (Tab) -> Unit) {
         ) {
             Tab.entries.forEach { entry ->
                 val selected = entry == current
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
                 val pillWidth by animateDpAsState(
                     targetValue = if (selected) 56.dp else 40.dp,
                     animationSpec = androidx.compose.animation.core.spring(
@@ -455,7 +461,14 @@ private fun YunxNavBar(current: Tab, onSelect: (Tab) -> Unit) {
                 androidx.compose.foundation.layout.Column(
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { onSelect(entry) }
+                        // indication = null：去掉 clickable 的整块 hover 亮层，改为淡背景；clip+background 在 clickable 之前才铺满整块可点区
+                        .then(
+                            if (hovered) Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f))
+                            else Modifier
+                        )
+                        .clickable(interactionSource = interaction, indication = null) { onSelect(entry) }
                         .padding(vertical = 6.dp),
                     horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally,
                 ) {

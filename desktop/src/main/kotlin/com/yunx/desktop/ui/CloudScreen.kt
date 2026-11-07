@@ -85,6 +85,7 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader("网盘")
                 DriveId.entries.forEach { d ->
                     val acc = accounts[d.name]
                     val loggedIn = acc != null && acc.isLoggedIn()
@@ -104,6 +105,8 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
                         },
                     )
                 }
+                // 视频平台账号（8 个平台全列）：放在网盘列表下方，同一滚动区
+                VideoAccountsSection(services, snackbar)
             }
         }
     } else {

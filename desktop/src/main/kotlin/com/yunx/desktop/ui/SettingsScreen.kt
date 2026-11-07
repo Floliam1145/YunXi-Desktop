@@ -220,7 +220,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         SectionLabel("视频平台")
         var videoPlatform by remember { mutableStateOf(com.yunx.app.data.network.video.VideoPlatform.BILIBILI) }
         var videoCookie by remember { mutableStateOf("") }
-        val videoRepo = remember { com.yunx.app.data.repository.VideoAccountRepository() }
+        val videoRepo = services.videoAccounts
         LaunchedEffect(videoPlatform) {
             videoCookie = videoRepo.activeCookie(videoPlatform)
         }

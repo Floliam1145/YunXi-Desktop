@@ -58,6 +58,9 @@ class ResolveController(
     private val login: DriveLogin,
     /** 免转存下载开关（设置里可关，关掉后走传统「转存到网盘再取链」） */
     private val transferFree: () -> Boolean = { true },
+    /** 视频平台账号仓库；由 AppServices 传入，保证与账号页是同一实例 */
+    private val videoAccounts: com.yunx.app.data.repository.VideoAccountRepository =
+        com.yunx.app.data.repository.VideoAccountRepository(),
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -76,9 +79,7 @@ class ResolveController(
     var video by mutableStateOf<com.yunx.app.data.network.video.VideoParseResult?>(null); private set
     var videoLoading by mutableStateOf(false); private set
     private val videoRepo by lazy {
-        com.yunx.app.data.repository.VideoParseRepository(
-            com.yunx.app.data.repository.VideoAccountRepository(),
-        )
+        com.yunx.app.data.repository.VideoParseRepository(videoAccounts)
     }
 
     /** 解析视频链接（抖音/快手/B站/小红书/微博/AcFun/Pixiv）；识别不到返回 false */

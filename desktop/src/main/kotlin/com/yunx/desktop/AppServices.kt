@@ -69,7 +69,9 @@ class AppServices {
 
     /** 上传控制器（115 / 光鸭 / 百度） */
     val upload: com.yunx.desktop.app.UploadController by lazy { com.yunx.desktop.app.UploadController(login) }
-    val resolver = ResolveController(login) { settings.transferFreeDownload }
+    /** 视频平台账号：账号页写入与解析器读取必须共用这一实例 */
+    val videoAccounts = com.yunx.app.data.repository.VideoAccountRepository()
+    val resolver = ResolveController(login, { settings.transferFreeDownload }, videoAccounts)
     val cloud = CloudDriveController(login) { url, name, headers, size, platform ->
         downloadManager.enqueue(url, name, headers, size, platform)
     }

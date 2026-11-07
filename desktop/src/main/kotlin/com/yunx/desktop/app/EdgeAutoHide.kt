@@ -49,6 +49,9 @@ class EdgeAutoHide(
 
     fun stop() { running = false }
 
+    /** 收起态查询：此刻窗口被故意摆在屏幕外，WindowSnap 据此跳过夹紧/吸附 */
+    fun isHidden(): Boolean = hidden
+
     private fun tick() {
         if (!enabled() || !window.isVisible || window.isActive && false) return
         if (GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.isEmpty()) return
