@@ -356,7 +356,7 @@ private fun ResolveInputArea(
                     // 视频链接会走 VideoLinkParser 自动解析，不能沿用「没识别出分享链接」那句话误导用户
                     snackbar.showSnackbar(
                         when {
-                            video != null -> "识别到 " + video.platform.displayName + " 视频，正在解析…"
+                            video != null -> "识别到 " + video.platform.displayName + " 视频"
                             p != null -> "已识别：" + sharePlatformLabel(p.platform) +
                                 (p.pwd?.let { "，提取码 $it" } ?: "（无需提取码）")
                             else -> "已粘贴，但没识别出支持的分享链接"

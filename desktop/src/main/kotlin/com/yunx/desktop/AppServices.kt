@@ -121,7 +121,14 @@ class AppServices {
                     val manualUrl = settings.gopeedManualUrl
                     val port = if (manualUrl.isNotEmpty()) 0
                                else withContext(Dispatchers.IO) {
-                                   runCatching { gopeedProvisioner.launch() }   // 阻塞：起进程并等 /api/v1/info
+                                   // 阻塞：起进程并等 /api/v1/info。失败要留痕，否则提交侧静默回退无从排查
+                                   gopeedProvisioner.launch().onFailure { err ->
+                                       DiagnosticLog.warn(
+                                           DiagnosticLog.NETWORK,
+                                           "gopeed_launch_failed",
+                                           err.message ?: err.javaClass.simpleName,
+                                       )
+                                   }
                                    gopeedProvisioner.currentPort()
                                }
                     val baseUrl = manualUrl.ifEmpty { if (port > 0) "http://127.0.0.1:$port" else "" }
