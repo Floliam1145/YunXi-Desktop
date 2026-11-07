@@ -43,8 +43,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 应用版本（与打包配置保持一致） */
-const val APP_VERSION = "0.5.14"
+/** 应用版本：构建时由 Gradle 从 desktop/build.gradle.kts 的 appVersion 写进 /app_version.txt，代码只读它 */
+val APP_VERSION: String = AppVersionInfo.current()
+
+private object AppVersionInfo {
+    fun current(): String = runCatching {
+        AppVersionInfo::class.java.getResourceAsStream("/app_version.txt")
+            ?.bufferedReader()?.use { it.readText().trim() }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.0.0"
+}
 
 private const val REPO_URL = "https://github.com/Floliam675/YunX-Desktop"
 private const val RELEASES_URL = REPO_URL + "/releases"

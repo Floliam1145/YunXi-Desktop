@@ -40,11 +40,11 @@ import androidx.compose.ui.window.WindowState
 import com.yunx.desktop.loadAppIcon
 import java.awt.GraphicsEnvironment
 
-private val barHeight = 32.dp
-private val buttonSize = 32.dp
+private val barHeight = 36.dp
+private val buttonSize = 36.dp
 
 /**
- * 32dp 自绘标题栏：左侧图标 + 标题，右侧最小化 / 最大化-还原 / 关闭；空白处可拖动、双击最大化。
+ * 36dp 自绘标题栏：左侧图标 + 标题，右侧最小化 / 最大化-还原 / 关闭；空白处可拖动、双击最大化。
  */
 @Composable
 fun WindowTitleBar(
@@ -99,7 +99,7 @@ fun WindowTitleBar(
                             },
                         )
                     }
-                    .padding(start = 10.dp),
+                    .padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (appIcon != null) {
@@ -107,11 +107,11 @@ fun WindowTitleBar(
                         bitmap = appIcon,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(18.dp),
                     )
                     Spacer(Modifier.width(6.dp))
                 }
-                Text("云析", fontSize = 12.sp)
+                Text("云析", fontSize = 13.sp)
             }
             TitleBarButton(YunxIcons.Minimize, "最小化") { minimize(windowState) }
             TitleBarButton(
@@ -120,7 +120,7 @@ fun WindowTitleBar(
             ) { toggleMaximized(windowState) }
             TitleBarButton(YunxIcons.Close, "关闭", isClose = true, onClick = onClose)
         }
-        Spacer(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.outlineVariant))
+        // 不加分隔线：标题栏 surfaceContainer 与内容区底色已有色差，1dp outlineVariant 在深色下反而像一条白缝
     }
 }
 
@@ -151,7 +151,7 @@ private fun TitleBarButton(
             contentDescription = description,
             tint = if (isClose && hovered) MaterialTheme.colorScheme.error
                    else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(17.dp),
         )
     }
 }

@@ -215,9 +215,10 @@ private fun PlatformCard(
                         Icon(YunxIcons.More, contentDescription = "更多")
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        // 登录类入口在前，退出在后
                         if (supportsWebLogin(drive)) {
                             DropdownMenuItem(
-                                text = { Text("网页登录") },
+                                text = { Text(if (loggedIn) "重新登录" else "网页登录") },
                                 enabled = !busy,
                                 onClick = { menuOpen = false; onWebLogin() },
                             )
@@ -230,7 +231,7 @@ private fun PlatformCard(
                             )
                         } else {
                             DropdownMenuItem(
-                                text = { Text("登录") },
+                                text = { Text(manualLoginLabel(drive)) },
                                 enabled = !busy,
                                 onClick = { menuOpen = false; onLogin() },
                             )
@@ -412,6 +413,13 @@ private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownl
 private fun supportsWebLogin(d: DriveId): Boolean = when (d) {
     DriveId.QUARK, DriveId.UC, DriveId.BAIDU, DriveId.C139, DriveId.PAN123 -> true
     else -> false
+}
+
+/** 未登录时手动登录入口的文案：有特殊登录方式的平台先亮特殊方式，其余走粘贴 Cookie */
+private fun manualLoginLabel(d: DriveId): String = when (d) {
+    DriveId.GUANGYA, DriveId.LANZOU, DriveId.ILANZOU -> "密码登录"
+    DriveId.XUNLEI -> "短信登录"
+    else -> "粘贴 Cookie"
 }
 
 /** 网页登录参数：url / localStorage 键（null=凭证在 Cookie）/ 有效性判定 / 窗口标题 */

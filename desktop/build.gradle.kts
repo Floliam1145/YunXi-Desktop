@@ -10,6 +10,23 @@ kotlin {
     jvmToolchain(17)
 }
 
+// 版本号单一来源：打包配置与代码都从这里取（代码读 /app_version.txt，见 ui/AboutScreen.kt）
+val appVersion = "0.5.18"
+
+val generateVersionResource by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/version-res")
+    val ver = appVersion
+    inputs.property("version", ver)
+    outputs.dir(outDir)
+    doLast {
+        val f = outDir.get().file("app_version.txt").asFile
+        f.parentFile.mkdirs()
+        f.writeText(ver)
+    }
+}
+sourceSets["main"].resources.srcDir(layout.buildDirectory.dir("generated/version-res"))
+tasks.named("processResources") { dependsOn(generateVersionResource) }
+
 dependencies {
     implementation(project(":core"))
     implementation(compose.desktop.currentOs)

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,7 +70,6 @@ import javax.swing.JFileChooser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.runtime.LaunchedEffect
 
 @Composable
 fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbout: () -> Unit = {}) {
@@ -88,7 +88,10 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
             .onFailure { scope.launch { snackbar.showSnackbar("无法打开目录：" + dir.absolutePath) } }
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 14.dp).verticalScroll(rememberScrollState())) {
+    // 支持开发 / QQ 群两个占位入口：SupportLinks 赋值真实实现后就不再走这个提示
+    val notOpen: () -> Unit = { scope.launch { snackbar.showSnackbar("该入口暂未开放") } }
+
+    SettingsColumn {
         // ---------------- 下载 ----------------
         SectionLabel("下载")
         SettingsGroup {
@@ -217,56 +220,6 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
             }) { Text("打开目录") }
         }
 
-        SectionLabel("视频平台")
-        var videoPlatform by remember { mutableStateOf(com.yunx.app.data.network.video.VideoPlatform.BILIBILI) }
-        var videoCookie by remember { mutableStateOf("") }
-        val videoRepo = services.videoAccounts
-        LaunchedEffect(videoPlatform) {
-            videoCookie = videoRepo.activeCookie(videoPlatform)
-        }
-        SettingsRow(
-            title = "视频解析登录（可选）",
-            subtitle = "抖音 / B站 / 小红书等需要登录才给高清；不填走匿名解析",
-        ) {
-            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-            androidx.compose.foundation.layout.FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                com.yunx.app.data.network.video.VideoPlatform.entries.forEach { vp ->
-                    FilterChip(
-                        selected = vp == videoPlatform,
-                        onClick = { videoPlatform = vp },
-                        label = { Text(vp.displayName, style = MaterialTheme.typography.labelSmall) },
-                    )
-                }
-            }
-        }
-        SettingsRow(title = videoPlatform.displayName + " Cookie", subtitle = videoPlatform.loginBenefit.ifBlank { "粘贴该平台的登录 Cookie" }) {
-            OutlinedTextField(
-                value = videoCookie, onValueChange = { videoCookie = it },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
-                label = { Text("Cookie（可留空）") },
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = {
-                scope.launch {
-                    val saved = videoRepo.save(videoPlatform, videoCookie)
-                    snackbar.showSnackbar(if (saved == null) "已清除 " + videoPlatform.displayName + " Cookie"
-                                          else videoPlatform.displayName + " Cookie 已保存")
-                }
-            }) { Text("保存") }
-            Spacer(Modifier.width(6.dp))
-            TextButton(onClick = {
-                scope.launch {
-                    videoRepo.removeAll(videoPlatform)
-                    videoCookie = ""
-                    snackbar.showSnackbar("已清除 " + videoPlatform.displayName + " Cookie")
-                }
-            }) { Text("清除") }
-        }
-
         SectionLabel("GitHub")
         var ghToken by remember { mutableStateOf(com.yunx.app.data.network.GitHubTokenStore.getToken().orEmpty()) }
         SettingsRow(
@@ -275,7 +228,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
         ) {
             OutlinedTextField(
                 value = ghToken, onValueChange = { ghToken = it },
-                modifier = Modifier.fillMaxWidth(), singleLine = true,
+                modifier = Modifier.weight(1f), singleLine = true,
                 label = { Text("Personal Access Token（可留空）") },
             )
             Spacer(Modifier.width(8.dp))
@@ -335,6 +288,12 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
                 }) { Text("打开发布页") }
             }
         }
+        SettingsRow(title = "支持开发", subtitle = "如果你觉得好用，可以请作者喝杯咖啡") {
+            TextButton(onClick = { (SupportLinks.onOpenSupport ?: notOpen)() }) { Text("了解") }
+        }
+        SettingsRow(title = "QQ 交流群", subtitle = "遇到问题或想提建议，欢迎进群") {
+            TextButton(onClick = { (SupportLinks.onOpenQqGroup ?: notOpen)() }) { Text("加群") }
+        }
 
         Spacer(Modifier.height(14.dp))
         Text("YunX Desktop（云析桌面版）—— 由 Android 开源应用 YunX（AGPL-3.0，github.com/CYQawa/YunX）移植。",
@@ -363,6 +322,27 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
                 onDismiss = { update = null },
             )
         }
+    }
+}
+
+/** 关于与更新页的两个外部入口：先留占位，接真实实现（二维码 / tencent:// 跳转）时赋值即可 */
+private object SupportLinks {
+    var onOpenSupport: (() -> Unit)? = null
+    var onOpenQqGroup: (() -> Unit)? = null
+}
+
+/** 设置内容限宽 760dp 并居中：窄窗（382）下 widthIn 不生效，表现与改动前一致 */
+@Composable
+private fun SettingsColumn(content: @Composable ColumnScope.() -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxSize()
+                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .verticalScroll(rememberScrollState()),
+            content = content,
+        )
     }
 }
 
@@ -416,7 +396,9 @@ private fun SettingsRow(title: String, subtitle: String? = null, trailing: @Comp
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     text(Modifier.weight(1f))
-                    trailing()
+                    // trailing 里的 fillMaxWidth 子组件（输入框）会吃掉整行宽度、把标题挤成竖排，
+                    // 这里给 trailing 一个真实行宽上限；trailing 是 RowScope 扩展，必须包一层 Row 才有 scope
+                    Row(Modifier.widthIn(max = 360.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
                 }
             }
         }

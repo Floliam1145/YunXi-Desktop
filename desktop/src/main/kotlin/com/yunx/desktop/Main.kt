@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -424,11 +425,17 @@ private fun FlexibleTitleBar(
         label = "topBarText",
     )
     Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
-        Box(Modifier.fillMaxWidth().height(height).padding(horizontal = 16.dp)) {
+        // 标题与 actions 与页面内容同样限宽 760dp 居中；内边距放在限宽容器内部，
+        // 这样宽窗下标题与设置页卡片左边缘严格对齐（窄窗下与改动前一致）
+        Box(
+            Modifier.fillMaxWidth().height(height),
+            contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+        ) {
             Row(
-                Modifier.align(androidx.compose.ui.Alignment.BottomStart)
-                    .padding(bottom = 8.dp)
-                    .fillMaxWidth(),
+                Modifier.widthIn(max = 760.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 8.dp),
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 if (onBack != null) {
