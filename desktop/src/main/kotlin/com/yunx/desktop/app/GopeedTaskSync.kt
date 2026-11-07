@@ -65,24 +65,28 @@ class GopeedTaskSync(
     }
 
     private suspend fun syncOnce() {
-        // 1. 本地取待跟踪任务：没有就跳过，完全不碰引擎接口
+        // 1. 本地取待跟踪任务：没有就跳过，完全不碰引擎接口。
+        //    也包含「没有 externalTaskId」的老任务（升级前提交的），下面按文件名兜底认领
         val pending = dao.observeAll().first()
-            .filter { it.status == DownloadTaskEntity.STATUS_EXTERNAL && it.externalTaskId.isNotBlank() }
+            .filter { it.status == DownloadTaskEntity.STATUS_EXTERNAL }
         if (pending.isEmpty()) return
         val baseUrl = baseUrlProvider()?.takeIf { it.isNotBlank() }
         if (baseUrl == null) {
             warnOnce("Gopeed 引擎未就绪")
             return
         }
-        // 2. 一次拿全量任务，按 id 匹配
+        // 2. 一次拿全量任务：优先按 id 匹配，旧任务（没记 id）按文件名兜底
         val remote = GopeedClient(baseUrl, tokenProvider()).tasks().getOrElse { err ->
             warnOnce(err.message ?: err.javaClass.simpleName)
             return
         }
         lastError = null
         val byId = remote.associateBy { it.id }
+        val byName = remote.associateBy { it.name }
         pending.forEach { local ->
-            val r = byId[local.externalTaskId] ?: return@forEach
+            val r = byId[local.externalTaskId]
+                ?: byName[local.fileName]
+                ?: return@forEach
             // 目标目录：meta.opts.path 优先；引擎没回就沿用本机记的目录（提交时写入的「目录 + 分隔符」）
             val dir = r.saveDir.trimEnd(File.separatorChar, '/').ifBlank {
                 local.savePath.trimEnd(File.separatorChar, '/')
