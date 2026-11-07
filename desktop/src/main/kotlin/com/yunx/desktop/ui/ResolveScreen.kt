@@ -338,7 +338,10 @@ private fun ResolveInputArea(
         onValueChange = onLink,
         modifier = Modifier.fillMaxWidth(),
         label = { Text("粘贴分享链接或视频链接（也支持整段分享文案）") },
-        supportingText = { Text("支持：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘") },
+        supportingText = {
+            // 两行分开写：网盘与视频是两套不同的解析链路，混成一行在窄窗里会挤成一团
+            Text("网盘：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘\n视频：抖音 / 快手 / 小红书 / 哔哩哔哩 / 微博 / AcFun / Pixiv")
+        },
         minLines = 2,
     )
     Spacer(Modifier.height(8.dp))
