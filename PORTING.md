@@ -534,3 +534,14 @@
   对话框内色块与 hex 预览，松手才应用主题」，避免调色时每帧写盘
 
 真机实测：`− 3 +` 与连续滑轨正常，点 `+` 3 → 4；线程对话框每平台 `− 滑杆 + 数值`，点滑轨某处能定位取值。
+
+#### 发布记录：v0.5.23（首次正式对外发布本阶段全部改动）
+
+- 仓库 `Floliam675/YunX-Desktop`：`main` 推送 19 个提交（`99b29a1..ca0dae1`）
+- Release：https://github.com/Floliam675/YunX-Desktop/releases/tag/v0.5.23
+  （tag `v0.5.23` → `ca0dae1`，非 draft / 非 prerelease）
+- 资产：`YunX-Desktop-0.5.23-win64-installer.exe`（47.3 MB）、
+  `YunX-Desktop-0.5.23-win64-portable.exe`（44.3 MB）、
+  `YunX-Desktop-source-0.5.23.zip`（1.8 MB）、`SHA256-0.5.23.txt`
+- 线上版本从 v0.5.8 直接跨到 v0.5.23；应用内「检查更新」以 `/releases/latest` 为源，
+  因此老版本用户会直接看到本次发布
