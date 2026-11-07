@@ -321,6 +321,8 @@ class GopeedProvisioner(
         when {
             !exe.isFile -> Result.failure(GopeedException("还没有下载 Gopeed 引擎，请先点「一键准备」"))
             isRunning() -> Result.success(null)
+            // 接管上次运行留下的引擎：同一个 bolt 存储目录下，第二个进程起不来
+            adoptRunningEngine() -> Result.success(null)
             else -> {
                 runningPort = 0
                 // 上次被强杀留下的孤儿仍占着 bolt 存储锁，新进程会直接起不来：先清掉
@@ -339,7 +341,7 @@ class GopeedProvisioner(
                     .redirectError(ProcessBuilder.Redirect.appendTo(log))
                     .start()
                 process = proc
-                writePid(proc.pid())
+                writePid(proc.pid(), port)
                 if (awaitReady(port, proc, READY_TIMEOUT_MS)) {
                     runningPort = port
                     Result.success(proc)
@@ -365,7 +367,7 @@ class GopeedProvisioner(
             runCatching { proc.destroyForcibly() }
             runCatching { proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
         } else {
-            destroyPidProcess(readPid())
+            destroyPidProcess(readPidInfo()?.first)
         }
         clearPid()
     }
@@ -419,7 +421,7 @@ class GopeedProvisioner(
 
     /** 清掉上次被强杀留下的孤儿引擎：它仍占着 bolt 存储锁，新进程起不来 */
     private fun killStaleProcess() {
-        val pid = readPid()
+        val pid = readPidInfo()?.first
         if (pid != null && pid != ProcessHandle.current().pid()) destroyPidProcess(pid)
         clearPid()
     }
@@ -438,13 +440,34 @@ class GopeedProvisioner(
 
     private fun pidFile(): File = File(installDir(), PID_FILE)
 
-    private fun readPid(): Long? = runCatching { pidFile().readText().trim().toLong() }.getOrNull()
+    /** pid 文件内容为 `pid:port`：跨进程复用引擎时必须知道端口，否则重启应用后会再起一个撞 bolt 锁 */
+    private fun readPidInfo(): Pair<Long, Int>? = runCatching {
+        val text = pidFile().readText().trim()
+        val pid = text.substringBefore(':').trim().toLongOrNull() ?: return@runCatching null
+        val port = text.substringAfter(':', "").trim().toIntOrNull() ?: 0
+        pid to port
+    }.getOrNull()
 
-    private fun writePid(pid: Long) {
+    private fun writePid(pid: Long, port: Int) {
         runCatching {
             installDir().mkdirs()
-            pidFile().writeText(pid.toString())
+            pidFile().writeText("$pid:$port")
         }
+    }
+
+    /**
+     * 上次运行留下的引擎是否还能直接用：进程活着 + 端口可连，就直接接管它的端口。
+     * 不做这一步的话，应用重启后 runningPort 归零 → 提交任务时又 launch 一次 →
+     * 新进程被旧进程占着的 bolt 锁挡住起不来 → 客户端连到死端口报 ConnectException。
+     */
+    private fun adoptRunningEngine(): Boolean {
+        val (pid, port) = readPidInfo() ?: return false
+        if (pid <= 0 || port <= 0) return false
+        val alive = runCatching { ProcessHandle.of(pid).map { it.isAlive }.orElse(false) }.getOrDefault(false)
+        if (!alive) { clearPid(); return false }
+        if (!portAlive(port)) return false
+        runningPort = port
+        return true
     }
 
     private fun clearPid() {

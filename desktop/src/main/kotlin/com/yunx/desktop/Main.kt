@@ -109,6 +109,8 @@ fun main() = application {
 
     // 关闭：收进托盘（closeToTray 生效）或退出；onCloseRequest 与自绘标题栏的关闭按钮共用这段逻辑
     val closeWindow: () -> Unit = {
+        // 收掉本应用拉起的 Gopeed 引擎：留着会变成孤儿进程占住 bolt 存储锁，下次启动又起不来
+        runCatching { services.gopeedProvisioner.stop() }
         // 记住窗口尺寸，下次启动沿用
         services.settings.windowWidth = windowState.size.width.value.toInt()
         services.settings.windowHeight = windowState.size.height.value.toInt()
