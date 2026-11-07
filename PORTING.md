@@ -407,3 +407,26 @@
 真机实测（382×791，可用区 1536×864）：推到 x=-250 被夹回 0；顶部 y=-200 被夹回 0；
 距右 18px 吸附到右缘、距右 60px 不吸附、距左 18px 吸附到左缘；贴边收起 `x=0 → -376 → 0` 正常；
 哔哩哔哩假 Cookie 显示「Cookie 已失效，请重新登录」。
+
+#### 第二十九阶段：无边框窗口 + 自绘标题栏
+
+- 起因：`WindowSnap` 在 `componentMoved` 里实时夹紧，用户把窗口拖到边缘继续拖时，我们的
+  `setLocation` 与系统拖动互抢位置 → 肉眼可见的抽动。改为自绘标题栏后位置完全由我们计算，从根本上消除对抗。
+- **无边框**：`Window(undecorated = true)`；`Main.kt` 根部改为
+  `Column { WindowTitleBar(...); Box(Modifier.weight(1f)) { Scaffold(...) } }`
+  （系统标题栏那 31px 由 32dp 自绘标题栏接替，内容高度基本不变）
+- **`ui/WindowTitleBar.kt`**：图标 + 「云析」+ 最小化/最大化-还原/关闭三按钮；悬停 18% 淡背景、
+  关闭按钮悬停用 error 底色；空白区拖动、双击切换最大化
+- **拖动坐标系**（踩过的坑）：不能用 `dragAmount` 增量累加 `window.x`——窗口一移动，指针相对组件
+  的坐标随之改变，增量被重复计入，位置会乱跳并冲出屏幕。正确做法是用
+  `MouseInfo.getPointerInfo().location` 的**屏幕绝对坐标**：`onDragStart` 记下起点指针与窗口位置，
+  之后 `目标 = 起点窗口 + (当前指针 - 起点指针)`，再钳制到 `maximumWindowBounds`
+- **最小化**：`WindowState.minimized` 在 Compose 里是 internal（Kotlin 侧不可见，`@Suppress`
+  也救不了），而 `WindowStateImpl` 还是包私有类；最终通过反射调 `setMinimized(true)` 并先
+  `isAccessible = true`、在 EDT 上执行，实测生效（`IsIconic` False→True）
+- 保留：`WindowSnap` 的兜底夹紧与吸附（键盘/系统方式移动窗口时仍需要）、`EdgeAutoHide` 贴边收起、
+  `closeToTray` 关闭语义、窗口尺寸记忆
+
+真机实测（382×791）：拖动序列 `700→668→635→…→15→0` 单调且到边界停住、松手不回弹；
+双击最大化/还原正常；边缘拖拽缩放仍然可用（382×791 → 452×721）；最小化 `IsIconic` 正确翻转；
+拖动全程无抽动。

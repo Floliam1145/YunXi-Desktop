@@ -64,6 +64,7 @@ import com.yunx.desktop.ui.CloudScreen
 import com.yunx.desktop.ui.DownloadScreen
 import com.yunx.desktop.ui.ResolveScreen
 import com.yunx.desktop.ui.SettingsScreen
+import com.yunx.desktop.ui.WindowTitleBar
 import com.yunx.desktop.ui.YunxIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -105,26 +106,30 @@ fun main() = application {
         }
     }
 
-    Window(
-        onCloseRequest = {
-            // 记住窗口尺寸，下次启动沿用
-            services.settings.windowWidth = windowState.size.width.value.toInt()
-            services.settings.windowHeight = windowState.size.height.value.toInt()
-            // 记住用户手动调过的尺寸：下次启动原样还原
-            services.settings.windowAspect = "custom"
-            val t = tray
-            if (!exitRequested && services.settings.closeToTray && t != null) {
-                // 收进托盘：下载继续在后台跑，双击托盘图标唤回窗口（右键菜单可退出）
-                windowRef?.isVisible = false
-                if (!services.settings.trayHintShown) {
-                    t.notify("云析已收进托盘", "下载会继续在后台进行。双击托盘图标重新打开窗口，右键菜单可暂停/退出。")
-                    services.settings.trayHintShown = true
-                }
-            } else {
-                tray?.dispose()
-                exitApplication()
+    // 关闭：收进托盘（closeToTray 生效）或退出；onCloseRequest 与自绘标题栏的关闭按钮共用这段逻辑
+    val closeWindow: () -> Unit = {
+        // 记住窗口尺寸，下次启动沿用
+        services.settings.windowWidth = windowState.size.width.value.toInt()
+        services.settings.windowHeight = windowState.size.height.value.toInt()
+        // 记住用户手动调过的尺寸：下次启动原样还原
+        services.settings.windowAspect = "custom"
+        val t = tray
+        if (!exitRequested && services.settings.closeToTray && t != null) {
+            // 收进托盘：下载继续在后台跑，双击托盘图标唤回窗口（右键菜单可退出）
+            windowRef?.isVisible = false
+            if (!services.settings.trayHintShown) {
+                t.notify("云析已收进托盘", "下载会继续在后台进行。双击托盘图标重新打开窗口，右键菜单可暂停/退出。")
+                services.settings.trayHintShown = true
             }
-        },
+        } else {
+            tray?.dispose()
+            exitApplication()
+        }
+    }
+
+    Window(
+        onCloseRequest = closeWindow,
+        undecorated = true,
         title = "云析",
         icon = remember { loadAppIcon()?.let { BitmapPainter(it) } },
         state = windowState,
@@ -173,6 +178,9 @@ fun main() = application {
 
         AppRoot(
             services = services,
+            window = window,
+            windowState = windowState,
+            onCloseWindow = closeWindow,
             // 确认框出现时把窗口提到最前并临时置顶：此时用户正在浏览器里登录，看不到 App
             onConfirmVisible = { visible ->
                 runCatching {
@@ -184,8 +192,8 @@ fun main() = application {
     }
 }
 
-/** 窗口/任务栏图标：原项目 YunX 的 launcher 图标（AGPL-3.0，随包分发）。 */
-private fun loadAppIcon(): ImageBitmap? {
+/** 窗口/任务栏图标：原项目 YunX 的 launcher 图标（AGPL-3.0，随包分发）。internal：自绘标题栏也用它。 */
+internal fun loadAppIcon(): ImageBitmap? {
     val stream = AppServices::class.java.getResourceAsStream("/yunx_icon.png") ?: return null
     return runCatching {
         org.jetbrains.skia.Image.makeFromEncoded(stream.use { it.readBytes() }).toComposeImageBitmap()
@@ -234,7 +242,13 @@ private enum class Tab(val icon: androidx.compose.ui.graphics.vector.ImageVector
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
+fun AppRoot(
+    services: AppServices,
+    window: java.awt.Window,
+    windowState: androidx.compose.ui.window.WindowState,
+    onCloseWindow: () -> Unit,
+    onConfirmVisible: (Boolean) -> Unit = {},
+) {
     LaunchedEffect(Unit) {
         services.taskDao.markInterruptedAsPaused()
     }
@@ -291,6 +305,9 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                 }
             }
         }
+        Column(Modifier.fillMaxSize()) {
+            WindowTitleBar(window = window, windowState = windowState, onClose = onCloseWindow)
+            Box(Modifier.weight(1f)) {
         Scaffold(
             modifier = Modifier.nestedScroll(scrollConnection),
             snackbarHost = { SnackbarHost(snackbar) },
@@ -324,11 +341,11 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                 )
             },
             bottomBar = { YunxNavBar(current = tab, onSelect = { tab = it }) },
-        ) { pad ->
+        ) { innerPadding ->
             Surface(
                 Modifier
                     .fillMaxSize()
-                    .padding(pad)
+                    .padding(innerPadding)
             ) {
                     // 页面切换动画：按导航方向左右滑入 + 淡入淡出
                     AnimatedContent(
@@ -352,6 +369,8 @@ fun AppRoot(services: AppServices, onConfirmVisible: (Boolean) -> Unit = {}) {
                             }
                         }
                     }
+            }
+                }
             }
         }
         // 网页登录识别到登录态后，先由用户决定：保存并关闭 / 继续登录

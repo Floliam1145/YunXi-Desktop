@@ -105,4 +105,27 @@ object YunxIcons {
             "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"
         )
     }
+
+    /** 最小化：底部一条横杠（自绘标题栏用） */
+    val Minimize: ImageVector by lazy {
+        materialIcon("YunxMinimize", "M6 19h12v2H6z")
+    }
+
+    /** 最大化：空心方框（自绘标题栏用） */
+    val Maximize: ImageVector by lazy {
+        materialIcon("YunxMaximize", "M3 3h18v18H3V3zm2 2v14h14V5H5z")
+    }
+
+    /** 还原：两个错位的空心方框（最大化时替换 Maximize） */
+    val Restore: ImageVector by lazy {
+        materialIcon("YunxRestore", "M7 3h14v14h-2V5H7V3zM3 7h14v14H3V7zm2 2v10h10V9H5z")
+    }
+
+    /** 关闭：叉（悬停变红） */
+    val Close: ImageVector by lazy {
+        materialIcon(
+            "YunxClose",
+            "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+        )
+    }
 }
