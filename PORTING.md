@@ -477,3 +477,17 @@
 
 真机实测：设置一级页 6 个入口、二级页返回正常；代理对话框在 382 宽下不溢出；注入第二个夸克账号后，
 卡片正确显示「已登录：夸父6227(小号)」并在卡片内列出两个账号（当前/删除）。
+
+#### 第三十二阶段：设置页一二级展开过渡
+
+- 一级入口行用 `onGloballyPositioned` 记录 `boundsInWindow()`，点击时把该行中心换算成
+  `TransformOrigin`（相对 `SettingsColumn` 内容区的比例），存进 `origin` 状态
+- 页内切换改用 `AnimatedContent(targetState = section)`：
+  - 进入二级：新内容 `fadeIn(220) + scaleIn(300, initialScale = 0.88f, transformOrigin = origin)`，
+    旧内容 `fadeOut(140) + scaleOut(200, targetScale = 0.98f)`
+  - 返回一级：新内容 `fadeIn(180) + scaleIn(240, 0.98f)`，旧内容
+    `fadeOut(160) + scaleOut(240, targetScale = 0.88f, transformOrigin = origin)`
+  - 点第 1 行与第 6 行得到不同的 `yFraction`，所以展开原点跟着点击项走；拿不到 origin 时退化为 `(0.5f, 0f)`
+- `SettingsColumn` 改为接收外部 `ScrollState`，换页时 `LaunchedEffect(section) { scroll.scrollTo(0) }` 回到顶部
+- 只用稳定 API（`AnimatedContent` / `scaleIn` / `scaleOut` / `TransformOrigin`），未引入
+  `SharedTransitionLayout`（实验性）；曲线用 `tween` 默认的 FastOutSlowIn，未用弹簧

@@ -6,6 +6,14 @@
  */
 package com.yunx.desktop.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +55,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,8 +67,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.yunx.app.data.network.HttpClients
@@ -79,29 +93,71 @@ import kotlinx.coroutines.withContext
 fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbout: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     var section by remember { mutableStateOf<SettingsSection?>(null) }   // null = 一级页
+    var origin by remember { mutableStateOf<TransformOrigin?>(null) }    // 点入口时算出的展开原点
+    var pageArea by remember { mutableStateOf(Rect.Zero) }               // 内容区（窗口坐标），用于换算比例
+    val scroll = rememberScrollState()
 
-    SettingsColumn {
-        val current = section
-        if (current == null) {
-            SettingsSection.entries.forEach { item ->
-                SettingsEntry(item.title, item.summary) { section = item }
-                Spacer(Modifier.height(10.dp))
-            }
-        } else {
-            TextButton(onClick = { section = null }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                Text("‹ 设置")
-            }
-            when (current) {
-                SettingsSection.Download -> DownloadSection(services)
-                SettingsSection.Network -> NetworkSection(services, snackbar, scope)
-                SettingsSection.Appearance -> AppearanceSection(services)
-                SettingsSection.DataLog -> DataLogSection(services, snackbar, scope)
-                SettingsSection.General -> GeneralSection(services, snackbar, scope)
-                SettingsSection.About -> AboutSection(services, snackbar, scope, onOpenAbout)
+    // 每次换页回到顶部
+    LaunchedEffect(section) { scroll.scrollTo(0) }
+
+    SettingsColumn(scroll) {
+        // AnimatedContent 留在 SettingsColumn 内：限宽与滚动仍由外层 Column 负责
+        Box(Modifier.fillMaxWidth().onGloballyPositioned { pageArea = it.boundsInWindow() }) {
+            AnimatedContent(
+                targetState = section,
+                transitionSpec = {
+                    // 原点只在点入口时算一次，进出两个方向共用；拿不到就退化为靠上居中
+                    val o = origin ?: TransformOrigin(0.5f, 0f)
+                    if (targetState != null) {
+                        // 进入二级：从入口行位置放大进来（tween 默认曲线即 FastOutSlowInEasing）
+                        (fadeIn(tween(220)) + scaleIn(tween(300), initialScale = 0.88f, transformOrigin = o)) togetherWith
+                            (fadeOut(tween(140)) + scaleOut(tween(200), targetScale = 0.98f))
+                    } else {
+                        // 返回一级：二级页缩回同一个原点
+                        (fadeIn(tween(180)) + scaleIn(tween(240), initialScale = 0.98f)) togetherWith
+                            (fadeOut(tween(160)) + scaleOut(tween(240), targetScale = 0.88f, transformOrigin = o))
+                    }
+                },
+                label = "settings-section",
+            ) { current ->
+                Column(Modifier.fillMaxWidth()) {
+                    if (current == null) {
+                        SettingsSection.entries.forEach { item ->
+                            SettingsEntry(item.title, item.summary, onClick = { center ->
+                                origin = originOf(center, pageArea)
+                                section = item
+                            })
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    } else {
+                        TextButton(onClick = { section = null }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                            Text("‹ 设置")
+                        }
+                        when (current) {
+                            SettingsSection.Download -> DownloadSection(services)
+                            SettingsSection.Network -> NetworkSection(services, snackbar, scope)
+                            SettingsSection.Appearance -> AppearanceSection(services)
+                            SettingsSection.DataLog -> DataLogSection(services, snackbar, scope)
+                            SettingsSection.General -> GeneralSection(services, snackbar, scope)
+                            SettingsSection.About -> AboutSection(services, snackbar, scope, onOpenAbout)
+                        }
+                    }
+                }
             }
         }
     }
 }
+
+/** 点击行中心在内容区中的相对比例（0..1）；内容区尺寸无效时退化为靠上居中 */
+private fun originOf(center: Offset, area: Rect): TransformOrigin =
+    if (area.width <= 0f || area.height <= 0f) {
+        TransformOrigin(0.5f, 0f)
+    } else {
+        TransformOrigin(
+            ((center.x - area.left) / area.width).coerceIn(0f, 1f),
+            ((center.y - area.top) / area.height).coerceIn(0f, 1f),
+        )
+    }
 
 /** 一级页的 6 个入口（顺序即显示顺序） */
 private enum class SettingsSection(val title: String, val summary: String) {
@@ -113,13 +169,14 @@ private enum class SettingsSection(val title: String, val summary: String) {
     About("关于与更新", "版本 · 更新检查 · 支持与反馈"),
 }
 
-/** 一级页的一个入口行：标题 + 摘要 + › */
+/** 一级页的一个入口行：标题 + 摘要 + ›（点击时回报自身窗口位置，供展开原点换算） */
 @Composable
-private fun SettingsEntry(title: String, summary: String, onClick: () -> Unit) {
+private fun SettingsEntry(title: String, summary: String, onClick: (Offset) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var bounds by remember { mutableStateOf(Rect.Zero) }
     Card(
-        Modifier.fillMaxWidth(),
+        Modifier.fillMaxWidth().onGloballyPositioned { bounds = it.boundsInWindow() },
         shape = YunxTokens.CardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
@@ -127,7 +184,7 @@ private fun SettingsEntry(title: String, summary: String, onClick: () -> Unit) {
             // indication = null：去掉整块 hover 亮层，改为淡背景（与项目其它列表行一致）
             Modifier.fillMaxWidth()
                 .then(if (hovered) Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)) else Modifier)
-                .clickable(interactionSource = interaction, indication = null) { onClick() }
+                .clickable(interactionSource = interaction, indication = null) { onClick(bounds.center) }
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -657,14 +714,14 @@ private object SupportLinks {
 
 /** 设置内容限宽 760dp 并居中：窄窗（382）下 widthIn 不生效，表现与改动前一致 */
 @Composable
-private fun SettingsColumn(content: @Composable ColumnScope.() -> Unit) {
+private fun SettingsColumn(scroll: ScrollState, content: @Composable ColumnScope.() -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()
                 .padding(horizontal = 20.dp, vertical = 14.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scroll),
             content = content,
         )
     }
