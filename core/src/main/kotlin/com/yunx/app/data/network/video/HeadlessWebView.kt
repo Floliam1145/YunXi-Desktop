@@ -14,6 +14,7 @@ import com.yunx.app.util.DiagnosticLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -53,6 +54,9 @@ object HeadlessWebView {
 
     /**
      * 打开 [url]、按 [readyCheckJs] 轮询、就绪后执行 [extractJs]。
+     *
+     * @param cookieHeader 注入本次无头会话的 Cookie 头（`a=1; b=2` 形态）；空 = 匿名访问
+     * @param cookieDomain Cookie 的 domain（如 `douyin.com`）；空 = 取 [url] 的 host
      * @return 结果字符串；无浏览器/超时/出错返回 null。
      */
     suspend fun loadAndExtract(
@@ -63,11 +67,16 @@ object HeadlessWebView {
         timeoutMs: Long = READY_TIMEOUT_MS,
         pollIntervalMs: Long = POLL_INTERVAL_MS,
         extraDocumentStartJs: List<String> = emptyList(),
+        cookieHeader: String = "",
+        cookieDomain: String = "",
     ): String? = withContext(Dispatchers.IO) {
         // 实测：复用无头浏览器反而更慢（每次 3–5s，冷启约 2.4s），因为 CDP 握手与建 target 的开销
         // 大于浏览器启动本身。所以每次解析用完即关，只保留「按端口杀树」的清理保证。
         try {
-            runExtract(url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs, extraDocumentStartJs)
+            runExtract(
+                url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs,
+                extraDocumentStartJs, cookieHeader, cookieDomain,
+            )
         } finally {
             closeSession()
         }
@@ -81,6 +90,8 @@ object HeadlessWebView {
         timeoutMs: Long,
         pollIntervalMs: Long,
         extraDocumentStartJs: List<String>,
+        cookieHeader: String,
+        cookieDomain: String,
     ): String? {
         val session = obtainSession() ?: return null
         val target = createTarget(session.port, "about:blank") ?: return null
@@ -93,6 +104,9 @@ object HeadlessWebView {
                 ws.send("Network.enable")
                 ws.send("Network.setUserAgentOverride", JSONObject().put("userAgent", userAgent))
             }
+            // ★ 必须在 Page.navigate **之前**注入：Cookie 是随导航请求一起发出去的，导航之后再设只影响
+            //   后续请求，服务端已经按匿名身份把页面渲染完了（登录态也就没用了）。
+            if (cookieHeader.isNotBlank()) injectCookies(ws, cookieHeader, cookieDomain, url)
             ws.send("Page.navigate", JSONObject().put("url", url))
 
             val deadline = System.currentTimeMillis() + timeoutMs
@@ -114,6 +128,60 @@ object HeadlessWebView {
             session.lastUsed = System.currentTimeMillis()
             runCatching { ws.send("Page.close") }
             runCatching { ws.close() }
+        }
+    }
+
+    // ---------- Cookie 注入 ----------
+
+    /**
+     * 用 CDP 把 [cookieHeader] 设进本次无头会话（只影响这一次会话，退出即随临时 profile 销毁）。
+     *
+     * 失败一律不抛：登录态注入不成功时仍按匿名继续解析（匿名本来也有能跑通的平台）。
+     * 日志只记条数与失败原因，**不写 Cookie 明文**。
+     */
+    private fun injectCookies(ws: WsClient, cookieHeader: String, cookieDomain: String, url: String) {
+        val domain = cookieDomain.ifBlank { runCatching { URI.create(url).host }.getOrNull().orEmpty() }
+        if (domain.isBlank()) {
+            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_cookie_inject_failed", summary = "无法确定 cookie 域")
+            return
+        }
+        val cookies = JSONArray()
+        for (raw in cookieHeader.split(';')) {
+            val part = raw.trim()
+            // 只认 name=value；值里可能还有 `=`（base64 类），所以只在第一个 `=` 处切
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            if (name.isEmpty()) continue
+            cookies.put(
+                JSONObject()
+                    .put("name", name)
+                    .put("value", part.substring(eq + 1).trim())
+                    .put("domain", domain)
+                    .put("path", "/")
+            )
+        }
+        if (cookies.length() == 0) return
+        try {
+            ws.send("Network.enable")
+            val resp = ws.send("Network.setCookies", JSONObject().put("cookies", cookies))
+            if (resp?.has("error") == true) {
+                val message = resp?.optJSONObject("error")?.optString("message").orEmpty()
+                DiagnosticLog.log(
+                    DiagnosticLog.NETWORK, "headless_cookie_inject_failed",
+                    summary = "domain=" + domain + " err=" + message.take(120)
+                )
+            } else {
+                DiagnosticLog.log(
+                    DiagnosticLog.NETWORK, "headless_cookie_injected",
+                    summary = "domain=" + domain + " 注入 " + cookies.length() + " 条"
+                )
+            }
+        } catch (t: Throwable) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_cookie_inject_failed",
+                summary = t.message ?: t.javaClass.simpleName
+            )
         }
     }
 

@@ -545,3 +545,16 @@
   `YunX-Desktop-source-0.5.23.zip`（1.8 MB）、`SHA256-0.5.23.txt`
 - 线上版本从 v0.5.8 直接跨到 v0.5.23；应用内「检查更新」以 `/releases/latest` 为源，
   因此老版本用户会直接看到本次发布
+
+#### 第三十六阶段：抖音改为「登录态注入」解析
+
+- 实测：抖音作品页在匿名 Web 客户端下不再下发作品数据（`videoInfoRes` / `item_list` 均缺失），
+  但 `isSpider=false` 说明不是被识别成爬虫；上游解析器注释也自认纯 HTTP 路线自 2026-10 起失效
+- `HeadlessWebView` 新增 `cookieHeader` / `cookieDomain` 参数，在 `Page.navigate` **之前**用 CDP
+  `Network.enable` + `Network.setCookies` 注入登录 Cookie（导航后再设只影响后续请求，服务端已按匿名身份
+  渲染完页面，登录态无效）；注入失败只记诊断日志并继续匿名解析，不中断
+- `DouyinParser.fetchViaWebView(link, cookie)` 把登录态传进无头浏览器
+- `VideoPlatform.DOUYIN` 改为「可登录」：账号页抖音卡片出现「网页登录」，登录后可解析作品详情
+- 日志新增 `headless_cookie_injected`（只记域名与条数，不含 Cookie 明文）
+
+注意：这条路径是否能把抖音修回来，取决于抖音除 Cookie 外是否还校验设备指纹，需真机登录后实测确认。

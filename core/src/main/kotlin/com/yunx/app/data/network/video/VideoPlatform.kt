@@ -78,7 +78,15 @@ enum class VideoPlatform(
      */
     val loginViewportWidth: Int? = null
 ) {
-    DOUYIN("抖音"),
+    DOUYIN(
+        displayName = "抖音",
+        // ★ 实测（2026-10）：匿名访问作品页拿不到数据（页面 `videoInfoRes` / `item_list` 缺失，但
+        //   `isSpider=false`，所以不是被当爬虫挡）。解析路线改为「注入网页登录 Cookie」后，账号页必须
+        //   出现登录入口；匿名仍可尝试（解析失败会走原有报错）。
+        loginUrl = "https://www.douyin.com/",
+        cookieDomain = "douyin.com",
+        loginBenefit = "登录后可解析作品详情（匿名访问目前拿不到数据）"
+    ),
     XHS(
         displayName = "小红书",
         // ★ 实测（2026-10）：小红书网页端的笔记页对**未登录会话**一律拦截 —— explore 路径 302 到

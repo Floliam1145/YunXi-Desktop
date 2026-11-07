@@ -108,7 +108,7 @@ object DouyinParser : VideoParser {
     override suspend fun parse(link: DetectedVideoLink, cookie: String): VideoParseResult {
         // ★ 主路线：隐藏 WebView 真跑一遍页面。纯 HTTP 拿不到数据 —— 先要过 byted_acrawler 挑战，
         //   而真页面里数据又只渲染在 DOM 里（见类注释的「重要现状」）。
-        fetchViaWebView(link)?.let { return buildFromWebView(link, it) }
+        fetchViaWebView(link, cookie)?.let { return buildFromWebView(link, it) }
 
         // 回退：老的 HTTP + SSR 路线。2026-10 起基本必然拿不到数据，保留只为抖音万一回退回去。
         val shareUrl = buildShareUrl(link)
@@ -232,8 +232,10 @@ object DouyinParser : VideoParser {
      * ★ 走 `www.douyin.com/{note|video}/{id}`：分享域 `iesdouyin.com/share/...` 只是 302 到这里，
      *   直接打开终点域名可省一次跳转。
      * ★ 用桌面 UA（`UA_CHROME`）：站点是 PC 版详情页，桌面 UA 才走那条渲染分支。
+     * ★ [cookie] 是账号页拿到的抖音网页登录态；**匿名访问实测拿不到作品数据**（页面 `videoInfoRes`
+     *   缺失、`isSpider=false`，不是被当爬虫挡），所以有登录态时必须注入前就给无头会话。
      */
-    private suspend fun fetchViaWebView(link: DetectedVideoLink): WebPayload? {
+    private suspend fun fetchViaWebView(link: DetectedVideoLink, cookie: String): WebPayload? {
         val type = pathType(link)
         val url = "https://www.douyin.com/$type/${link.id}"
         val json = HeadlessWebView.loadAndExtract(
@@ -245,7 +247,10 @@ object DouyinParser : VideoParser {
             // 实测视频页冷启动要 25s 上下，所以留足余量（比默认值大）
             timeoutMs = 40_000L,
             // 钩子必须在文档开始前挂上，才能拿到页面自己发出的详情响应（视频那条路要用）
-            extraDocumentStartJs = listOf(XHR_DETAIL_HOOK_JS)
+            extraDocumentStartJs = listOf(XHR_DETAIL_HOOK_JS),
+            // 登录态注入：必须在 navigate 之前设进 CDP，导航请求才会带上 Cookie
+            cookieHeader = cookie,
+            cookieDomain = "douyin.com"
         ) ?: return null
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
         obj.optString("error").takeIf { it.isNotBlank() && it != "null" }?.let { err ->
