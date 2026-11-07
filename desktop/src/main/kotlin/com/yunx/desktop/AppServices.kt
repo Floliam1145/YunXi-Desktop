@@ -20,6 +20,7 @@ import com.yunx.desktop.app.ResolveController
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -153,8 +154,7 @@ class AppServices {
     }
 
     init {
-        XunleiDeviceFingerprint.init(File(dataDir(), "xunlei_fp.properties"))
-        // 网络代理：启动时按设置注入（core 的 HttpClients 会据此重建所有客户端）
+        XunleiDeviceFingerprint.init(File(dataDir(), "xunlei_fp.properties"))        // 网络代理：启动时按设置注入（core 的 HttpClients 会据此重建所有客户端）
         HttpClients.setProxy(
             if (settings.proxyEnabled && settings.proxyHost.isNotBlank()) settings.proxyHost else null,
             settings.proxyPort,
@@ -169,6 +169,43 @@ class AppServices {
      */
     fun reloadAccounts() {
         accountStore.reload()
+    }
+
+    /**
+     * 启动时按设置把 Gopeed 引擎准备好：没装就后台下载，装了没跑就拉起来。
+     * 放后台协程、失败只记日志 —— 不能让「准备引擎」拖慢或拖垮启动。
+     */
+    fun warmUpGopeedEngine(scope: kotlinx.coroutines.CoroutineScope) {
+        if (settings.downloadEngine != "gopeed") return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                if (!gopeedProvisioner.localExe().isFile) {
+                    val asset = gopeedProvisioner.fetchLatest().getOrElse { err ->
+                        throw IllegalStateException("取 Gopeed 最新版本失败：" + (err.message ?: ""), err)
+                    }
+                    gopeedProvisioner.download(asset) { }.getOrElse { err ->
+                        throw IllegalStateException("下载 Gopeed 引擎失败：" + (err.message ?: ""), err)
+                    }
+                }
+                gopeedProvisioner.launch().getOrElse { err ->
+                    throw IllegalStateException("启动 Gopeed 引擎失败：" + (err.message ?: ""), err)
+                }
+            }.onSuccess {
+                if (gopeedProvisioner.currentPort() > 0) {
+                    com.yunx.app.util.DiagnosticLog.log(
+                        com.yunx.app.util.DiagnosticLog.OPERATION,
+                        "gopeed_warmup_ready",
+                        summary = "port=" + gopeedProvisioner.currentPort(),
+                    )
+                }
+            }.onFailure { err ->
+                com.yunx.app.util.DiagnosticLog.warn(
+                    com.yunx.app.util.DiagnosticLog.NETWORK,
+                    "gopeed_warmup_failed",
+                    err.message ?: err.javaClass.simpleName,
+                )
+            }
+        }
     }
 
     /** 暂停所有「下载中/排队中」的任务，返回受影响的任务数（托盘菜单用） */

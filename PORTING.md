@@ -657,3 +657,14 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
 - `AppServices.externalEngine`：未下载引擎、引擎起不来、提交失败都抛出可读错误
   （「还没有下载 Gopeed 引擎，请到设置 → 下载 → 下载引擎 点一键准备」/「Gopeed 引擎没能启动，详见 gopeed.log」）
 - 顺带：视频识别提示去掉了「正在解析」（`识别到 哔哩哔哩 视频`）
+
+#### 第四十二阶段：选过 Gopeed 就在启动时自动准备好引擎
+
+- `AppServices.warmUpGopeedEngine(scope)`：`download_engine == "gopeed"` 时，启动即在后台协程里
+  「没装引擎 → 自动 `fetchLatest` + `download`；装了没跑 → `launch`」，失败只记
+  `gopeed_warmup_failed` 诊断日志，不阻塞也不影响启动
+- `Main.kt` 启动时 `LaunchedEffect(Unit) { services.warmUpGopeedEngine(uiScope) }`
+- 用户因此不需要再进设置点「一键准备」：选过 Gopeed 后，每次打开应用都会自己把引擎拉起来，
+  点下载即可直接提交给 Gopeed
+- 另修：`gopeedManualUrl` 把「内置默认地址」视为未填 —— 早期版本把 `http://127.0.0.1:9999`
+  当作手填值写进了 settings，导致提交时去连 9999（空）而不是引擎的随机端口，全部 ConnectException

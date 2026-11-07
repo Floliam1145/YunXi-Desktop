@@ -92,6 +92,9 @@ fun main() = application {
     // onCloseRequest 在 WindowScope 之外求值，拿不到 window；由内容作用域捕获一次
     var windowRef by remember { mutableStateOf<java.awt.Window?>(null) }
     val uiScope = rememberCoroutineScope()
+    // 选过 Gopeed 引擎的话，启动就在后台把它准备好（没装则自动下载、没跑则拉起），
+    // 之后用户点下载直接提交，不必再进设置点「一键准备」
+    androidx.compose.runtime.LaunchedEffect(Unit) { services.warmUpGopeedEngine(uiScope) }
     // 把当前窗口尺寸同步给设置页（「记住当前」用它落盘）
     androidx.compose.runtime.LaunchedEffect(windowState.size) {
         services.currentWindowWidth.value = windowState.size.width.value.toInt()
