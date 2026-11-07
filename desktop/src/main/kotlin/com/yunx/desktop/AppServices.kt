@@ -221,7 +221,10 @@ class SettingsStore(file: File) {
         set(v) { put("gopeed_token", v.trim()) }
 
     /** 高级：手填地址原值（空 = 没填，走零配置随机端口）；上面的 getter 会给默认值，判断「填没填」用它 */
-    val gopeedManualUrl: String get() = j.optString("gopeed_url").trim()
+    /** 高级：手填地址原值；**等于内置默认值也算没填**（早期版本会把默认值当用户输入写进来） */
+    val gopeedManualUrl: String
+        get() = j.optString("gopeed_url").trim()
+            .takeIf { it.isNotEmpty() && it != "http://127.0.0.1:9999" } ?: ""
 
     /** 高级：手填 Token 原值（空 = 引擎没开 API 鉴权，不带 token） */
     val gopeedManualToken: String get() = j.optString("gopeed_token").trim()
