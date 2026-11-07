@@ -92,6 +92,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbout: () -> Unit = {}) {
@@ -801,24 +802,110 @@ private fun SettingsRow(title: String, subtitle: String? = null, trailing: @Comp
     }
 }
 
-/** 数值型设置项：标题 + 数值 + 滑杆 */
+/**
+ * 数值型设置项：标题 + − / 数值（可点输入）/ + + 滑杆。
+ * 拖动只改局部状态（界面立刻跟手），松手才 onChange 落盘 —— 避免每帧写 settings.json。
+ */
 @Composable
 private fun SliderRow(title: String, value: Int, min: Int, max: Int, onChange: (Int) -> Unit) {
+    var local by remember(value) { mutableIntStateOf(value) }   // 外部值（导入/别处修改）变化时同步回来
+    var typing by remember { mutableStateOf(false) }            // 数值输入框是否打开
+
+    fun commit(v: Int) {                                        // 一次性动作（± 点按、输入框确定）直接落盘
+        val c = v.coerceIn(min, max)
+        local = c
+        onChange(c)
+    }
+
     Column {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Text(value.toString(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                StepButton("−", enabled = local > min) { commit(local - 1) }
+                Text(
+                    local.toString(),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { typing = true }
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                )
+                StepButton("+", enabled = local < max) { commit(local + 1) }
             }
             Slider(
-                value = value.toFloat(),
-                onValueChange = { onChange(it.toInt().coerceIn(min, max)) },
+                value = local.toFloat(),
+                onValueChange = { local = it.roundToInt().coerceIn(min, max) },    // 拖动：只改界面
+                onValueChangeFinished = { if (local != value) onChange(local) },   // 松手：才写设置
                 valueRange = min.toFloat()..max.toFloat(),
-                steps = (max - min - 1).coerceAtLeast(0),
+                steps = 0,                                                        // 连续滑动，不要密集刻度点
             )
         }
         HorizontalDivider(Modifier.padding(start = 16.dp))
     }
+
+    if (typing) {
+        NumberInputDialog(
+            title = title, initial = local, min = min, max = max,
+            onDismiss = { typing = false },
+            onConfirm = { typing = false; commit(it) },
+        )
+    }
+}
+
+/** 紧凑的 − / + 微调按钮（固定尺寸，不依赖 Button 的默认最小宽高，窄窗里也放得下） */
+@Composable
+private fun StepButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.size(26.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+        )
+    }
+}
+
+/** 点数值弹出的直接输入框：只收数字，确定时 coerceIn(min, max) */
+@Composable
+private fun NumberInputDialog(
+    title: String,
+    initial: Int,
+    min: Int,
+    max: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int) -> Unit,
+) {
+    var text by remember { mutableStateOf(initial.toString()) }
+    val parsed = text.toIntOrNull()
+    val outOfRange = parsed != null && (parsed < min || parsed > max)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.width(320.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { t -> text = t.filter { it.isDigit() }.take(4) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("取值 $min – $max") },
+                    isError = outOfRange,
+                    supportingText = { if (outOfRange) Text("超出范围，确定时将限制为 $min – $max") },
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number,
+                    ),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = parsed != null, onClick = { parsed?.let { onConfirm(it.coerceIn(min, max)) } }) {
+                Text("确定")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 /** 各网盘线程数二级菜单 */
@@ -834,17 +921,33 @@ private fun ThreadsDialog(services: AppServices, onClose: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 PLATFORM_THREADS.forEach { (label, key) ->
                     var value by remember(key) { mutableIntStateOf(services.settings.threadsFor(key)) }
+                    var typing by remember(key) { mutableStateOf(false) }
+                    fun commit(v: Int) {
+                        value = v.coerceIn(1, 64)
+                        services.settings.setThreads(key, value)
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(label, Modifier.width(56.dp), style = MaterialTheme.typography.bodyMedium)
+                        Text(label, Modifier.width(52.dp), style = MaterialTheme.typography.bodyMedium)
+                        StepButton("−", enabled = value > 1) { commit(value - 1) }
                         Slider(
                             value = value.toFloat(),
-                            onValueChange = { v -> value = v.toInt().coerceIn(1, 64); services.settings.setThreads(key, value) },
+                            onValueChange = { v -> value = v.roundToInt().coerceIn(1, 64) },  // 拖动只改界面
+                            onValueChangeFinished = { services.settings.setThreads(key, value) },  // 松手才写
                             valueRange = 1f..64f,
-                            steps = 62,
+                            steps = 0,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(value.toString(), Modifier.width(34.dp),
+                        StepButton("+", enabled = value < 64) { commit(value + 1) }
+                        Text(value.toString(), Modifier.width(28.dp).clickable { typing = true }
+                                .padding(horizontal = 2.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (typing) {
+                        NumberInputDialog(
+                            title = "$label 线程数", initial = value, min = 1, max = 64,
+                            onDismiss = { typing = false },
+                            onConfirm = { typing = false; commit(it) },
+                        )
                     }
                 }
             }
@@ -1050,7 +1153,9 @@ private fun ThemeSettingsDialog(
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { syncAccent(defAccent); onAccent(null) }) { Text("重置") }
                 }
-                HsvSliders(ah, asat, av) { h, s, v -> ah = h; asat = s; av = v; onAccent(hsvToColor(h, s, v)) }
+                HsvSliders(ah, asat, av, onChange = { h, s, v -> ah = h; asat = s; av = v }) {
+                    onAccent(hsvToColor(ah, asat, av))
+                }
                 Spacer(Modifier.height(14.dp))
 
                 // ---------- 背景色 ----------
@@ -1067,7 +1172,9 @@ private fun ThemeSettingsDialog(
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { syncBase(defBase); onBase(null) }) { Text("重置") }
                 }
-                HsvSliders(bh, bsat, bv) { h, s, v -> bh = h; bsat = s; bv = v; onBase(hsvToColor(h, s, v)) }
+                HsvSliders(bh, bsat, bv, onChange = { h, s, v -> bh = h; bsat = s; bv = v }) {
+                    onBase(hsvToColor(bh, bsat, bv))
+                }
 
                 Spacer(Modifier.height(6.dp))
                 Text("提示：正文与图标颜色会按背景亮度自动取深/浅，任意配色都保证可读",
@@ -1085,7 +1192,14 @@ private fun ThemeSettingsDialog(
 }
 /** 色相 / 饱和度 / 明度 三根滑杆（0..360 / 0..100 / 0..100） */
 @Composable
-private fun HsvSliders(h: Float, s: Float, v: Float, onChange: (Float, Float, Float) -> Unit) {
+private fun HsvSliders(
+    h: Float,
+    s: Float,
+    v: Float,
+    onChange: (Float, Float, Float) -> Unit,
+    // 松手才落盘：拖动中只更新对话框里的色块与 hex 预览，避免每帧写 settings.json
+    onCommit: () -> Unit = {},
+) {
     Column {
         listOf(Triple("色相", 0, 360f), Triple("饱和度", 1, 100f), Triple("明度", 2, 100f)).forEach { (label, idx, max) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1101,6 +1215,7 @@ private fun HsvSliders(h: Float, s: Float, v: Float, onChange: (Float, Float, Fl
                         }
                     },
                     valueRange = 0f..max,
+                    onValueChangeFinished = onCommit,
                     modifier = Modifier.weight(1f),
                 )
                 Text(value.toInt().toString(), Modifier.width(38.dp),
