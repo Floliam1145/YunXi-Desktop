@@ -618,3 +618,19 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
 - 设置页「下载引擎 → Gopeed」里新增引擎状态（已装版本 / 运行中）与「下载引擎 / 检查更新 / 启动引擎」入口
 
 联调：GitHub API 带 Token 可正常查询（未认证时本机 IP 已触发限流，正好验证了提示分支）。
+
+#### 第三十九阶段：Gopeed 镜像下载 + 零配置自动配置
+
+- **镜像 + 分片下载**（改 `GopeedProvisioner.download`）：URL 列表镜像优先（`settings.githubMirror`，空则内置
+  `cdn.gh-proxy.org`）、失败回退直连；复用桌面下载器的 `ChunkDownloader.downloadChunk` 按总大小切成
+  **最多 32 片并行**（并发取设置线程数），进度用 `AtomicLong` 聚合、200ms 节流；任一片返回
+  `RANGE_IGNORED/FAILED` 或多片拼接长度不符时回退 `downloadFull` 单流。sha256 校验、解压、写版本不变
+- **零配置**（对齐同名第三方实现的 `GopeedEngine`）：启动参数改为
+  `gopeed.exe -A 127.0.0.1 -P <随机空闲端口> -d <installDir>/storage`，**不传 `-p`**
+  ⇒ Gopeed 不启用 Web 鉴权、无需 apiToken；端口随机不与自己装的 Gopeed 抢 9999；存储目录隔离
+  - 启动前 `killStaleProcess()` 清掉上次遗留的孤儿进程（孤儿仍占 bolt 存储锁）
+  - 就绪判定轮询该随机端口的 `/api/v1/info`（裸 Socket，绕过系统代理），超时/进程退出给出退出码与日志路径
+- **提交侧自动拉起**：`AppServices.externalEngine` 在 Gopeed 模式下自动 `launch()` 并取 `currentPort()`，
+  用空 token 提交；引擎未装或起不来 → 返回 false → 回退内置引擎，任务不丢
+- **UI 简化**：对话框主区域只留「引擎状态 + 一键准备 + 检查更新 + 打开目录」；手填地址/Token 收进默认折叠的
+  「高级」（留空=全自动），并删除已无人使用的 `gopeedConfigured`

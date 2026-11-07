@@ -14,10 +14,13 @@ import com.yunx.desktop.app.CloudDriveController
 import com.yunx.desktop.app.DriveAccountStore
 import com.yunx.desktop.app.DriveLogin
 import com.yunx.desktop.app.GopeedClient
+import com.yunx.desktop.app.GopeedProvisioner
 import com.yunx.desktop.app.RecentResolveStore
 import com.yunx.desktop.app.ResolveController
 import androidx.compose.runtime.mutableStateOf
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * YunX Desktop 应用装配：数据目录、持久化、下载引擎、账号与解析控制器。
@@ -61,6 +64,17 @@ class AppServices {
 
     val settings = SettingsStore(File(dataDir(), "settings.json"))
 
+    /**
+     * Gopeed 引擎的自备/自启（零配置）：设置页「一键准备」与下载提交共用同一实例，
+     * 端口状态（随机空闲端口）就只存在一处——否则 UI 拉起的引擎和提交端认的端口对不上。
+     */
+    val gopeedProvisioner = GopeedProvisioner(
+        dataDir(),
+        { com.yunx.app.data.network.GitHubTokenStore.getToken() },
+        { settings.githubMirror },
+        { settings.threadsFor("") },
+    )
+
     /** 当前窗口尺寸（dp），由 UI 每帧同步；「记住当前」用它落盘 */
     val currentWindowWidth = androidx.compose.runtime.mutableStateOf(0)
     val currentWindowHeight = androidx.compose.runtime.mutableStateOf(0)
@@ -100,16 +114,28 @@ class AppServices {
             speedLimitProvider = { settings.speedLimitBytes },
             retryCountProvider = { settings.retryCount },
             externalEngine = { url, name, headers, size ->
-                if (!settings.gopeedConfigured) false
-                else GopeedClient(settings.gopeedUrl, settings.gopeedToken)
-                    .createTask(url, name, headers, effectiveDownloadDir().absolutePath)
-                    .fold(
-                        onSuccess = { true },
-                        onFailure = { err ->
-                            DiagnosticLog.warn(DiagnosticLog.NETWORK, "gopeed_submit_failed", err.message ?: "")
-                            false
-                        },
-                    )
+                if (settings.downloadEngine != "gopeed") false
+                else if (!gopeedProvisioner.localExe().isFile) false   // 没装引擎 -> 回退内置
+                else {
+                    // 高级：手填了地址就用它（用户自己装的 Gopeed）；留空 = 零配置随机端口 + 空 token
+                    val manualUrl = settings.gopeedManualUrl
+                    val port = if (manualUrl.isNotEmpty()) 0
+                               else withContext(Dispatchers.IO) {
+                                   runCatching { gopeedProvisioner.launch() }   // 阻塞：起进程并等 /api/v1/info
+                                   gopeedProvisioner.currentPort()
+                               }
+                    val baseUrl = manualUrl.ifEmpty { if (port > 0) "http://127.0.0.1:$port" else "" }
+                    if (baseUrl.isEmpty()) false
+                    else GopeedClient(baseUrl, settings.gopeedManualToken)
+                        .createTask(url, name, headers, effectiveDownloadDir().absolutePath)
+                        .fold(
+                            onSuccess = { true },
+                            onFailure = { err ->
+                                DiagnosticLog.warn(DiagnosticLog.NETWORK, "gopeed_submit_failed", err.message ?: "")
+                                false
+                            },
+                        )
+                }
             },
         )
     }
@@ -182,8 +208,11 @@ class SettingsStore(file: File) {
         get() = j.optString("gopeed_token").trim()
         set(v) { put("gopeed_token", v.trim()) }
 
-    /** 外部引擎是否真正生效：选了 Gopeed 且填了 Token；不成立时静默回退内置引擎 */
-    val gopeedConfigured: Boolean get() = downloadEngine == "gopeed" && gopeedToken.isNotBlank()
+    /** 高级：手填地址原值（空 = 没填，走零配置随机端口）；上面的 getter 会给默认值，判断「填没填」用它 */
+    val gopeedManualUrl: String get() = j.optString("gopeed_url").trim()
+
+    /** 高级：手填 Token 原值（空 = 引擎没开 API 鉴权，不带 token） */
+    val gopeedManualToken: String get() = j.optString("gopeed_token").trim()
 
     /** 外观主题：system / light / dark（Compose 可观察，设置里切换后立即生效） */
     private val themeState = mutableStateOf(

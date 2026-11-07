@@ -10,16 +10,26 @@
  */
 package com.yunx.desktop.app
 
+import com.yunx.app.data.download.ChunkDownloader
+import com.yunx.app.data.download.ChunkResult
 import com.yunx.app.data.network.HttpClients
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
+import kotlin.math.min
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import org.json.JSONObject
@@ -35,13 +45,28 @@ data class GopeedRelease(
 )
 
 /**
- * @param dataDir       数据目录（通常是 ~/.yunx-desktop）
- * @param tokenProvider 读 GitHub Token 用；没有就返回 null（匿名只有 60 次/小时）
+ * @param dataDir        数据目录（通常是 ~/.yunx-desktop）
+ * @param tokenProvider  读 GitHub Token 用；没有就返回 null（匿名只有 60 次/小时）
+ * @param mirrorProvider GitHub 镜像前缀；null/空 用内置默认（[UpdateChecker.MIRROR_PREFIX]）
+ * @param threadsProvider 分片并发数：由调用方给（一般取设置的线程数，夹到 1..64）
  */
 class GopeedProvisioner(
     private val dataDir: File,
     private val tokenProvider: () -> String?,
+    private val mirrorProvider: () -> String? = { null },
+    private val threadsProvider: () -> Int = { 32 },
 ) {
+
+    /** 分片下载复用 core 的分片器：Range 请求、断点续传、写后字节数校验都在它里面 */
+    private val downloader = ChunkDownloader { HttpClients.downloadClient() }
+
+    /** 本进程拉起的引擎端口；0 = 没拉起过（零配置随机端口，不再假设 9999） */
+    @Volatile
+    private var runningPort: Int = 0
+
+    /** 本进程拉起的引擎进程（stop 用） */
+    @Volatile
+    private var process: Process? = null
 
     /** 引擎装进应用自己的数据目录：免安装、免管理员权限，卸载应用即随数据目录一起消失 */
     fun installDir(): File = File(dataDir, INSTALL_SUBDIR)
@@ -87,40 +112,40 @@ class GopeedProvisioner(
         }
     }
 
-    /** 下载 zip → 校验 sha256 → 解出包内 gopeed.exe；进度回调 0f..1f（已节流到 ~200ms 一次） */
+    /**
+     * 下载 zip → 校验 sha256 → 解出包内 gopeed.exe；进度回调 0f..1f（已节流到 ~200ms 一次）。
+     * 地址顺序：镜像优先、镜像失败再回退直连；两个都失败才算整体失败。
+     */
     suspend fun download(asset: GopeedRelease, onProgress: (Float) -> Unit): Result<File> =
         withContext(Dispatchers.IO) {
             val dir = installDir().apply { mkdirs() }
             val pkg = File(dir, asset.assetName)
             val tmp = File(dir, asset.assetName + ".tmp")
             try {
-                val req = Request.Builder()
-                    .url(asset.downloadUrl)
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-                HttpClients.downloadClient().newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IOException("下载失败（HTTP ${resp.code}）")
-                    val body = resp.body ?: throw IOException("响应体为空")
-                    val total = if (asset.size > 0) asset.size else body.contentLength()
-                    var written = 0L
-                    var lastReport = 0L
-                    tmp.outputStream().use { out ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(BUFFER_SIZE)
-                            while (true) {
-                                val n = input.read(buffer)
-                                if (n <= 0) break
-                                out.write(buffer, 0, n)
-                                written += n
-                                val now = System.currentTimeMillis()
-                                // 节流到 ~200ms 一次：每 64KB 回调会让 Compose 每帧重组
-                                if (total > 0 && now - lastReport >= PROGRESS_INTERVAL_MS) {
-                                    lastReport = now
-                                    onProgress((written.toFloat() / total).coerceIn(0f, 1f))
-                                }
-                            }
-                        }
+                val mirror = runCatching { mirrorProvider() }.getOrNull()
+                val urls = listOf(
+                    UpdateChecker.mirrorUrl(asset.downloadUrl, mirror),
+                    asset.downloadUrl,
+                ).distinct()
+                var lastError: Exception? = null
+                var fetched = false
+                for (url in urls) {
+                    try {
+                        fetch(asset, url, dir, tmp, onProgress)
+                        fetched = true
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e
+                        runCatching { clearParts(dir) }
                     }
+                }
+                if (!fetched) {
+                    throw GopeedException(
+                        "下载 Gopeed 失败（已尝试镜像与直连共 ${urls.size} 个地址）：" +
+                            (lastError?.message ?: lastError?.javaClass?.simpleName ?: "未知错误")
+                    )
                 }
                 verifyDigest(tmp, asset.digest)
                 Files.move(tmp.toPath(), pkg.toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -136,6 +161,7 @@ class GopeedProvisioner(
             } catch (e: Exception) {
                 runCatching { Files.deleteIfExists(tmp.toPath()) }
                 runCatching { Files.deleteIfExists(pkg.toPath()) }
+                runCatching { clearParts(installDir()) }
                 if (e is InterruptedException) Thread.currentThread().interrupt()
                 Result.failure(
                     if (e is GopeedException) e
@@ -143,6 +169,115 @@ class GopeedProvisioner(
                 )
             }
         }
+
+    /** 单个地址：有总大小就多片并行；某片失败、Range 被忽略或总大小未知时退回单流整包 */
+    private suspend fun fetch(
+        asset: GopeedRelease,
+        url: String,
+        dir: File,
+        tmp: File,
+        onProgress: (Float) -> Unit,
+    ) {
+        val total = asset.size
+        val written = AtomicLong(0)
+        val onBytes = throttledProgress(total, written, onProgress)
+        if (total > 0) {
+            // 最多 32 片：再切下去每片都要付一次建连/TLS 开销，小包反而更慢。
+            val threads = runCatching { threadsProvider() }.getOrDefault(MAX_PARTS)
+            val count = min(threads.coerceIn(1, MAX_THREADS), MAX_PARTS)
+            val merged = try {
+                downloadParts(url, dir, tmp, count, total, onBytes)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                false
+            }
+            if (merged) return
+        }
+        // 单流回退：Range 不可用或某片失败时整包重下一次，绝不拼接残缺分片
+        runCatching { clearParts(dir) }
+        written.set(0)
+        val ok = downloader.downloadFull(
+            taskId = CHUNK_TASK_ID,
+            url = url,
+            partFile = tmp,
+            headers = DOWNLOAD_HEADERS,
+            total = if (total > 0) total else -1L,
+            onBytes = onBytes,
+        )
+        if (!ok) throw IOException("单流下载失败（响应异常或写入字节数不足）")
+    }
+
+    /** 多片并行写进 dl/part_<i>，全部 OK 后按序拼成 tmp；返回 false 表示该地址不宜分片 */
+    private suspend fun downloadParts(
+        url: String,
+        dir: File,
+        tmp: File,
+        count: Int,
+        total: Long,
+        onBytes: suspend (Long) -> Unit,
+    ): Boolean {
+        val parts = partFiles(dir, count)
+        try {
+            val results = coroutineScope {
+                parts.mapIndexed { i, part ->
+                    val start = total / count * i
+                    // 最后一片吃到末尾，避免整除余数丢字节
+                    val end = if (i == count - 1) total - 1 else total / count * (i + 1) - 1
+                    async {
+                        downloader.downloadChunk(
+                            taskId = CHUNK_TASK_ID,
+                            url = url,
+                            start = start,
+                            end = end,
+                            partFile = part,
+                            headers = DOWNLOAD_HEADERS,
+                            onBytes = onBytes,
+                        )
+                    }
+                }.awaitAll()
+            }
+            if (results.any { it != ChunkResult.OK }) return false
+            tmp.outputStream().use { out ->
+                parts.forEach { p -> p.inputStream().use { it.copyTo(out, BUFFER_SIZE) } }
+            }
+            return tmp.length() == total
+        } finally {
+            parts.forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private fun partFiles(dir: File, count: Int): List<File> {
+        val dl = File(dir, DL_SUBDIR).apply { mkdirs() }
+        return (0 until count).map { File(dl, "part_$it") }
+    }
+
+    /** 清掉分片目录（换地址、回退单流、失败清理都用它） */
+    private fun clearParts(dir: File) {
+        val dl = File(dir, DL_SUBDIR)
+        dl.listFiles()?.forEach { runCatching { it.delete() } }
+        runCatching { dl.delete() }
+    }
+
+    /**
+     * 进度聚合：多片共用一个累计器（[ChunkDownloader] 的 onBytes 给的是增量字节），
+     * 用 CAS 抢时间戳做到 ≤5 次/秒——不分片时每片都会回调，直接转发会让 Compose 每帧重组。
+     */
+    private fun throttledProgress(
+        total: Long,
+        written: AtomicLong,
+        onProgress: (Float) -> Unit,
+    ): suspend (Long) -> Unit {
+        val lastReport = AtomicLong(0L)
+        return { delta ->
+            val done = written.addAndGet(delta)
+            val now = System.currentTimeMillis()
+            val last = lastReport.get()
+            if (total > 0 && now - last >= PROGRESS_INTERVAL_MS && lastReport.compareAndSet(last, now)) {
+                onProgress((done.toFloat() / total).coerceIn(0f, 1f))
+            }
+        }
+    }
 
     /** digest 形如 `sha256:xxxx`；长度不是 64（服务端未给/非 sha256）时跳过，不做无谓拦截 */
     private fun verifyDigest(file: File, digest: String) {
@@ -175,48 +310,101 @@ class GopeedProvisioner(
     }
 
     /**
-     * 启动引擎并等它就绪（轮询 /api/v1/info）。已经运行时返回 success(null)，不重复拉起。
+     * 零配置启动：只听回环 + 随机空闲端口（不抢用户自装 Gopeed 的 9999）+ 应用私有存储目录，
+     * **不传 `-p`** ⇒ Gopeed 服务端不开 Web 鉴权，调用方也就不需要 apiToken。
+     * 已经运行时返回 success(null)，不重复拉起。
      * @return Process 为 null 表示「本来就在运行」
      */
+    @Synchronized
     fun launch(): Result<Process?> = try {
         val exe = localExe()
         when {
-            !exe.isFile -> Result.failure(GopeedException("还没有下载 Gopeed 引擎，请先点「下载引擎」"))
+            !exe.isFile -> Result.failure(GopeedException("还没有下载 Gopeed 引擎，请先点「一键准备」"))
             isRunning() -> Result.success(null)
             else -> {
-                val log = File(installDir(), "gopeed.log")
-                val proc = ProcessBuilder(exe.absolutePath)
+                runningPort = 0
+                // 上次被强杀留下的孤儿仍占着 bolt 存储锁，新进程会直接起不来：先清掉
+                killStaleProcess()
+                val port = pickFreePort()
+                val storage = File(installDir(), STORAGE_SUBDIR).apply { mkdirs() }
+                val log = File(installDir(), LOG_FILE)
+                val proc = ProcessBuilder(
+                    exe.absolutePath,
+                    "-A", LOOPBACK,             // 只听回环，不暴露到局域网
+                    "-P", port.toString(),      // 随机空闲端口，避开用户自装的 9999
+                    "-d", storage.absolutePath, // 存储目录隔离（bolt 不与用户自装的 Gopeed 冲突）
+                )
                     .directory(exe.parentFile)
                     .redirectOutput(ProcessBuilder.Redirect.appendTo(log))
                     .redirectError(ProcessBuilder.Redirect.appendTo(log))
                     .start()
-                if (!awaitReady(READY_TIMEOUT_MS)) {
-                    runCatching { proc.destroy() }
-                    Result.failure(
-                        GopeedException(
-                            "启动超时（${READY_TIMEOUT_MS / 1000}s 内未响应 /api/v1/info），详见 ${log.absolutePath}"
-                        )
-                    )
-                } else Result.success(proc)
+                process = proc
+                writePid(proc.pid())
+                if (awaitReady(port, proc, READY_TIMEOUT_MS)) {
+                    runningPort = port
+                    Result.success(proc)
+                } else {
+                    runCatching { proc.destroyForcibly() }
+                    process = null
+                    clearPid()
+                    Result.failure(GopeedException(startFailureMessage(port, proc, log)))
+                }
             }
         }
     } catch (e: Exception) {
         Result.failure(GopeedException("启动 Gopeed 失败：" + (e.message ?: e.javaClass.simpleName), e))
     }
 
-    /** 轮询端口直到引擎起来 */
-    private fun awaitReady(timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (isRunning()) return true
-            Thread.sleep(POLL_INTERVAL_MS)
+    /** 停掉本进程拉起的引擎：清进程与 pid，下次 launch 会重新选端口 */
+    @Synchronized
+    fun stop() {
+        runningPort = 0
+        val proc = process
+        process = null
+        if (proc != null) {
+            runCatching { proc.destroyForcibly() }
+            runCatching { proc.waitFor(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+        } else {
+            destroyPidProcess(readPid())
         }
-        return false
+        clearPid()
     }
 
-    /** 9999 端口有监听即视为在运行（Gopeed 的 REST API 端口） */
-    fun isRunning(): Boolean = runCatching {
-        Socket().use { it.connect(InetSocketAddress("127.0.0.1", API_PORT), PROBE_TIMEOUT_MS) }
+    /** 轮询该端口的 /api/v1/info 直到就绪；进程提前退出就直接判定失败 */
+    private fun awaitReady(port: Int, proc: Process, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (infoReachable(port)) return true
+            if (!proc.isAlive) return false
+            Thread.sleep(POLL_INTERVAL_MS)
+        }
+        return infoReachable(port)
+    }
+
+    /**
+     * GET http://127.0.0.1:<port>/api/v1/info 是否返回 200。
+     * 直连 Socket 收发，不经系统代理（用户开着的 HTTP 代理不能把本机回环请求劫走）。
+     */
+    private fun infoReachable(port: Int): Boolean = runCatching {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(LOOPBACK, port), PROBE_TIMEOUT_MS)
+            socket.soTimeout = PROBE_TIMEOUT_MS
+            socket.getOutputStream().apply {
+                write("GET /api/v1/info HTTP/1.1\r\nHost: $LOOPBACK:$port\r\nConnection: close\r\n\r\n".toByteArray())
+                flush()
+            }
+            socket.getInputStream().bufferedReader().readLine().orEmpty().contains(" 200")
+        }
+    }.getOrDefault(false)
+
+    /** 只认本进程启动过、且端口仍可连的引擎（不再硬编码 9999） */
+    fun isRunning(): Boolean = runningPort > 0 && portAlive(runningPort)
+
+    /** 当前引擎端口；未启动/已停止返回 0（调用方据此拼 http://127.0.0.1:<port>） */
+    fun currentPort(): Int = if (isRunning()) runningPort else 0
+
+    private fun portAlive(port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress(LOOPBACK, port), PROBE_TIMEOUT_MS) }
         true
     }.getOrDefault(false)
 
@@ -225,6 +413,51 @@ class GopeedProvisioner(
         local.isNullOrBlank() || UpdateChecker.compareVersions(latestTag, local) > 0
 
     // ---------- 内部实现 ----------
+
+    /** 让系统分配一个空闲端口（ServerSocket(0) 关掉即释放，交给 Gopeed 用） */
+    private fun pickFreePort(): Int = ServerSocket(0).use { it.localPort }
+
+    /** 清掉上次被强杀留下的孤儿引擎：它仍占着 bolt 存储锁，新进程起不来 */
+    private fun killStaleProcess() {
+        val pid = readPid()
+        if (pid != null && pid != ProcessHandle.current().pid()) destroyPidProcess(pid)
+        clearPid()
+    }
+
+    private fun destroyPidProcess(pid: Long?) {
+        if (pid == null || pid <= 0) return
+        runCatching {
+            ProcessHandle.of(pid).ifPresent { handle ->
+                if (handle.isAlive) {
+                    handle.destroyForcibly()
+                    runCatching { handle.onExit().get(STOP_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                }
+            }
+        }
+    }
+
+    private fun pidFile(): File = File(installDir(), PID_FILE)
+
+    private fun readPid(): Long? = runCatching { pidFile().readText().trim().toLong() }.getOrNull()
+
+    private fun writePid(pid: Long) {
+        runCatching {
+            installDir().mkdirs()
+            pidFile().writeText(pid.toString())
+        }
+    }
+
+    private fun clearPid() {
+        runCatching { pidFile().delete() }
+    }
+
+    /** 超时/进程已退出时给一条可读的错误，带上日志路径与退出码 */
+    private fun startFailureMessage(port: Int, proc: Process, log: File): String {
+        val exit = if (proc.isAlive) null else runCatching { proc.exitValue() }.getOrNull()
+        val reason = if (exit != null) "引擎进程已退出（退出码 $exit）"
+                     else "启动超时（${READY_TIMEOUT_MS / 1000}s 内未响应 /api/v1/info）"
+        return "$reason：http://$LOOPBACK:$port/api/v1/info 无响应，详见 ${log.absolutePath}"
+    }
 
     private fun parseRelease(json: JSONObject): GopeedRelease {
         val tag = json.optString("tag_name").trim()
@@ -267,11 +500,26 @@ class GopeedProvisioner(
         const val INSTALL_SUBDIR = "gopeed"
         const val EXE_NAME = "gopeed.exe"
         const val VERSION_FILE = "version.txt"
-        const val API_PORT = 9999
+        /** 引擎存储目录（相对 installDir）：与用户自装 Gopeed 的数据互不影响 */
+        const val STORAGE_SUBDIR = "storage"
+        const val LOG_FILE = "gopeed.log"
+        /** 本进程拉起的引擎 pid：下次启动时用它清掉被强杀留下的孤儿 */
+        const val PID_FILE = "gopeed.pid"
+        /** 只听回环：零配置起见不暴露 API 到局域网 */
+        const val LOOPBACK = "127.0.0.1"
         const val PROBE_TIMEOUT_MS = 1000
         const val READY_TIMEOUT_MS = 30_000L
+        const val STOP_TIMEOUT_MS = 3_000L
         const val POLL_INTERVAL_MS = 400L
         const val PROGRESS_INTERVAL_MS = 200L
         const val BUFFER_SIZE = 64 * 1024
+        /** 合成任务 id：与真实下载任务隔离，避免 cancelCalls 串到别人的分片上 */
+        const val CHUNK_TASK_ID = -20261107L
+        /** 分片临时目录（相对 installDir） */
+        const val DL_SUBDIR = "dl"
+        /** 最多 32 片：小包切太碎时每片的建连/TLS 开销大于收益 */
+        const val MAX_PARTS = 32
+        const val MAX_THREADS = 64
+        val DOWNLOAD_HEADERS = mapOf("User-Agent" to USER_AGENT)
     }
 }

@@ -232,9 +232,9 @@ private fun DownloadSection(services: AppServices, snackbar: SnackbarHostState) 
     SettingsGroup {
         SettingsRow(
             "下载引擎",
-            subtitle = if (services.settings.downloadEngine == "gopeed" && services.settings.gopeedToken.isBlank())
-                "内置：应用内分片下载；Gopeed：交给本机 Gopeed（需先安装并开启 API）｜未配置 Token，将回退内置引擎"
-            else "内置：应用内分片下载；Gopeed：交给本机 Gopeed（需先安装并开启 API）",
+            subtitle = if (services.settings.downloadEngine == "gopeed")
+                "Gopeed：应用自己下载并用随机本地端口启动，不需要自己安装或填 Token｜起不来会自动回退内置引擎"
+            else "内置：应用内分片下载；Gopeed：交给应用自带的 Gopeed 引擎（零配置）",
         ) {
             TextButton(onClick = { engineMenu = true }) { Text("选择…") }
             Spacer(Modifier.width(6.dp))
@@ -1027,25 +1027,28 @@ private fun ProxySettingsDialog(services: AppServices, onClose: () -> Unit) {
 }
 
 /**
- * 二级菜单：下载引擎。内置 = 应用内分片下载；Gopeed = 新任务交给本机 Gopeed（外部进程，需先安装并在
- * Gopeed 里开启 API）。保存后只影响「之后新建」的任务，已在下的任务不变。
+ * 二级菜单：下载引擎。内置 = 应用内分片下载；Gopeed = 应用自带的 Gopeed 引擎（外部进程）。
+ * Gopeed 走「一键准备」：没装就下载并自动启动，已装就直接启动——引擎监听随机本地端口、不开 API 鉴权，
+ * 普通用户不用装 Gopeed、不用填端口或 Token；手填地址/Token 收在默认折叠的「高级」里。
+ * 保存后只影响「之后新建」的任务，已在下的任务不变。
  */
 @Composable
 private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostState, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var engine by remember { mutableStateOf(services.settings.downloadEngine) }
-    var url by remember { mutableStateOf(services.settings.gopeedUrl) }
-    var token by remember { mutableStateOf(services.settings.gopeedToken) }
+    // 高级项只读原值：留空 = 自动（随机本地端口 + 不启用 API 鉴权）
+    var url by remember { mutableStateOf(services.settings.gopeedManualUrl) }
+    var token by remember { mutableStateOf(services.settings.gopeedManualToken) }
+    var showAdvanced by remember { mutableStateOf(false) }
     var showToken by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf(false) }
-    // Gopeed 引擎（应用内下载/更新/启动）：装配细节见 app/GopeedProvisioner.kt
-    val provisioner = remember {
-        GopeedProvisioner(AppServices.dataDir()) { com.yunx.app.data.network.GitHubTokenStore.getToken() }
-    }
+    // 引擎装配细节见 app/GopeedProvisioner.kt；这里必须用 services 里的同一实例——
+    // 「一键准备」起的端口和下载提交时认的端口要是同一个。
+    val provisioner: GopeedProvisioner = services.gopeedProvisioner
     var installed by remember { mutableStateOf(provisioner.localVersion()) }
-    var running by remember { mutableStateOf(false) }
+    var port by remember { mutableIntStateOf(0) }         // > 0 = 正在运行（零配置随机端口）
     var busy by remember { mutableStateOf(false) }        // 下载/检查/启动期间禁用按钮，避免并发点击
     var downloading by remember { mutableStateOf(false) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -1073,67 +1076,12 @@ private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostSt
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = if (engine == "gopeed")
-                        "新任务通过 Gopeed 的 REST API 提交给本机 Gopeed（需先安装 Gopeed for Windows 并开启 API）。提交失败会自动回退内置下载。"
+                        "新任务交给应用自带的 Gopeed 引擎：引擎由应用自己下载、用随机本地端口启动，" +
+                            "不需要你安装 Gopeed 或填 Token。引擎起不来时自动回退内置下载。"
                     else "使用应用内分片下载（支持断点续传、限速、多线程）。",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (engine == "gopeed") {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = url, onValueChange = { url = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("Gopeed 地址") },
-                        placeholder = { Text("http://127.0.0.1:9999") },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = token, onValueChange = { token = it },
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
-                        label = { Text("API Token") },
-                        visualTransformation =
-                            if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            TextButton(onClick = { showToken = !showToken }) {
-                                Text(if (showToken) "隐藏" else "显示", style = MaterialTheme.typography.bodySmall)
-                            }
-                        },
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            enabled = !testing,
-                            onClick = {
-                                testing = true
-                                testResult = null
-                                scope.launch {
-                                    val result = withContext(Dispatchers.IO) { GopeedClient(url, token).health() }
-                                    testing = false
-                                    result.fold(
-                                        onSuccess = { v -> testOk = true; testResult = "连接成功，Gopeed v$v" },
-                                        onFailure = { e -> testOk = false; testResult = "连接失败：" + (e.message ?: "") },
-                                    )
-                                }
-                            },
-                        ) { Text(if (testing) "测试中…" else "测试连接") }
-                    }
-                    testResult?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            it, style = MaterialTheme.typography.bodySmall,
-                            color = if (testOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                        )
-                    }
-                    if (token.isBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "未配置 Token，将回退内置引擎（Gopeed 关闭了 API 认证时可留空并直接测试连接）",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-                    HorizontalDivider()
                     Spacer(Modifier.height(10.dp))
 
                     // 结果同时写进对话框和 snackbar：对话框是独立窗口，snackbar 可能被它盖住
@@ -1144,7 +1092,7 @@ private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostSt
                     }
                     fun refresh() {
                         installed = provisioner.localVersion()
-                        scope.launch { running = withContext(Dispatchers.IO) { provisioner.isRunning() } }
+                        scope.launch { port = withContext(Dispatchers.IO) { provisioner.currentPort() } }
                     }
                     LaunchedEffect(Unit) { refresh() }
 
@@ -1153,49 +1101,63 @@ private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostSt
                         Spacer(Modifier.weight(1f))
                         Text(
                             (if (installed != null) "已安装 v" + installed.orEmpty().trimStart('v', 'V') else "未安装") +
-                                (if (running) " · 运行中" else " · 未运行"),
+                                (if (port > 0) " · 运行中（端口 $port）" else " · 未运行"),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (running) MaterialTheme.colorScheme.primary
+                            color = if (port > 0) MaterialTheme.colorScheme.primary
                                     else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 一键准备：没装就下载再启动，已装就直接启动；引擎已在跑就不用再点了
                         Button(
-                            enabled = !busy,
+                            enabled = !busy && port <= 0,
                             onClick = {
                                 busy = true
-                                downloading = true
-                                progress = 0f
                                 scope.launch {
-                                    val latest = withContext(Dispatchers.IO) { provisioner.fetchLatest() }
-                                    latest.fold(
-                                        onSuccess = { rel ->
-                                            var lastPaint = 0L
-                                            val done = withContext(Dispatchers.IO) {
-                                                provisioner.download(rel) { p ->
-                                                    val now = System.currentTimeMillis()
-                                                    if (now - lastPaint >= 150) { lastPaint = now; progress = p }
-                                                }
-                                            }
-                                            done.fold(
-                                                onSuccess = { say("Gopeed " + rel.tag + " 已就绪，点「启动引擎」即可") },
-                                                onFailure = { e -> say(e.message ?: "下载失败", bad = true) },
-                                            )
-                                        },
-                                        onFailure = { e -> say(e.message ?: "检查失败", bad = true) },
-                                    )
-                                    downloading = false
+                                    var ready = installed != null
+                                    if (!ready) {
+                                        downloading = true
+                                        progress = 0f
+                                        withContext(Dispatchers.IO) { provisioner.fetchLatest() }.fold(
+                                            onSuccess = { rel ->
+                                                var lastPaint = 0L
+                                                withContext(Dispatchers.IO) {
+                                                    provisioner.download(rel) { p ->
+                                                        val now = System.currentTimeMillis()
+                                                        if (now - lastPaint >= 150) { lastPaint = now; progress = p }
+                                                    }
+                                                }.fold(
+                                                    onSuccess = { ready = true; say("引擎 " + rel.tag + " 已下载") },
+                                                    onFailure = { e -> say(e.message ?: "下载失败", bad = true) },
+                                                )
+                                            },
+                                            onFailure = { e -> say(e.message ?: "查询版本失败", bad = true) },
+                                        )
+                                        downloading = false
+                                    }
+                                    if (ready) {
+                                        withContext(Dispatchers.IO) { provisioner.launch() }.fold(
+                                            onSuccess = { p ->
+                                                refresh()
+                                                say(
+                                                    if (p == null) "引擎已在运行（端口 " + provisioner.currentPort() + "）"
+                                                    else "引擎已就绪（端口 " + provisioner.currentPort() + "）"
+                                                )
+                                            },
+                                            onFailure = { e -> say(e.message ?: "启动失败", bad = true); refresh() },
+                                        )
+                                    }
                                     busy = false
-                                    refresh()
                                 }
                             },
                         ) {
                             Text(
                                 when {
+                                    port > 0 -> "已就绪"
                                     downloading -> "下载中 " + (progress * 100).roundToInt() + "%"
-                                    installed == null -> "下载引擎"
-                                    else -> "更新引擎"
+                                    busy -> "准备中…"
+                                    else -> "一键准备"
                                 }
                             )
                         }
@@ -1221,24 +1183,17 @@ private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostSt
                     }
                     Spacer(Modifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(
-                            enabled = !busy && installed != null,
-                            onClick = {
-                                provisioner.launch().fold(
-                                    onSuccess = { p ->
-                                        running = true
-                                        say(if (p == null) "Gopeed 已经在运行" else "已启动 Gopeed，稍候用「测试连接」确认")
-                                    },
-                                    onFailure = { e -> say(e.message ?: "启动失败", bad = true); refresh() },
-                                )
-                            },
-                        ) { Text("启动引擎") }
-                        Spacer(Modifier.width(8.dp))
                         TextButton(onClick = {
                             val dir = provisioner.installDir().apply { mkdirs() }
                             runCatching { Desktop.getDesktop().open(dir) }
                                 .onFailure { say("无法打开目录：" + dir.absolutePath, bad = true) }
                         }) { Text("打开目录") }
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            "引擎用随机本地端口，不改动你自己装的 Gopeed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     if (downloading) {
                         Spacer(Modifier.height(8.dp))
@@ -1255,11 +1210,79 @@ private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostSt
                                     else MaterialTheme.colorScheme.primary,
                         )
                     }
+
+                    Spacer(Modifier.height(12.dp))
+                    HorizontalDivider()
+                    // 手填地址/Token 是给「想接管自己装的 Gopeed」的人用的，默认折叠、不参与主流程
+                    TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                        Text(if (showAdvanced) "高级 ▴" else "高级 ▾", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (showAdvanced) {
+                        Text(
+                            "一般不需要填写：应用会自动用随机本地端口且不启用 API 鉴权。" +
+                                "两项都留空即为自动；只有想接管你自己安装的 Gopeed 时才填。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = url, onValueChange = { url = it },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text("Gopeed 地址") },
+                            placeholder = { Text("留空 = 自动（随机本地端口）") },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        OutlinedTextField(
+                            value = token, onValueChange = { token = it },
+                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text("API Token") },
+                            placeholder = { Text("留空 = 自动（不启用鉴权）") },
+                            visualTransformation =
+                                if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                TextButton(onClick = { showToken = !showToken }) {
+                                    Text(if (showToken) "隐藏" else "显示", style = MaterialTheme.typography.bodySmall)
+                                }
+                            },
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                enabled = !testing,
+                                onClick = {
+                                    testing = true
+                                    testResult = null
+                                    scope.launch {
+                                        val target = withContext(Dispatchers.IO) {
+                                            url.trim().ifBlank {
+                                                val p = provisioner.currentPort()
+                                                if (p > 0) "http://127.0.0.1:$p" else "http://127.0.0.1:9999"
+                                            }
+                                        }
+                                        val result = withContext(Dispatchers.IO) { GopeedClient(target, token).health() }
+                                        testing = false
+                                        result.fold(
+                                            onSuccess = { v -> testOk = true; testResult = "连接成功，Gopeed v$v（$target）" },
+                                            onFailure = { e -> testOk = false; testResult = "连接失败：" + (e.message ?: "") },
+                                        )
+                                    }
+                                },
+                            ) { Text(if (testing) "测试中…" else "测试连接") }
+                        }
+                        testResult?.let {
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                it, style = MaterialTheme.typography.bodySmall,
+                                color = if (testOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                            )
+                        }
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = {
+                // 地址/Token 留空即「自动」：提交时用引擎自己起的随机端口、不带 token
                 services.settings.gopeedUrl = url
                 services.settings.gopeedToken = token
                 services.settings.downloadEngine = engine
