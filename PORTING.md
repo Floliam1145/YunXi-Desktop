@@ -572,3 +572,11 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
 - 三条路都失败时，异常信息明确提示「未登录时抖音不返回作品数据，请在账号页登录抖音后重试」
 - 用 `try/catch(VideoParseException, IOException)` 而非 `runCatching`：后者会吞掉 `CancellationException`，
   把「协程取消」误当成「HTTP 失败」继续起浏览器空跑
+
+#### 第三十六阶段实测结论（v0.5.25）
+
+同一条抖音分享链接（`v.douyin.com/9vJD-Uk0ZPc` → `video/7698653086629252393`）：
+- 修复前：WebView 等满 40s 超时 → 回退 HTTP 才成功，总耗时 40s+
+- 修复后：登录态直接走 HTTP，日志 `13:12:41.374` 短链 302 → `13:12:42.216` iesdouyin 200，
+  **约 1–2 秒出结果**，且不再启动无头浏览器（无 headless 事件）
+- 结论：抖音已恢复可用，前提是**在账号页登录抖音**（匿名仍拿不到作品数据，错误信息会直接这么提示）
