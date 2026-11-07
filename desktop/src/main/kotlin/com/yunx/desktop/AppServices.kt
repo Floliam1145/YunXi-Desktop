@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.first
 import com.yunx.app.data.download.ChunkDownloader
 import com.yunx.app.data.download.DownloadManager
 import com.yunx.app.data.download.DownloadPlatform
+import com.yunx.app.data.download.ExternalHandoff
 import com.yunx.app.data.download.JsonDownloadTaskStore
 import com.yunx.app.data.network.HttpClients
 import com.yunx.app.data.network.XunleiDeviceFingerprint
@@ -15,6 +16,7 @@ import com.yunx.desktop.app.DriveAccountStore
 import com.yunx.desktop.app.DriveLogin
 import com.yunx.desktop.app.GopeedClient
 import com.yunx.desktop.app.GopeedProvisioner
+import com.yunx.desktop.app.GopeedTaskSync
 import com.yunx.desktop.app.RecentResolveStore
 import com.yunx.desktop.app.ResolveController
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +110,35 @@ class AppServices {
     /** 解析页「最近解析」记录（手动删除，不自动裁剪） */
     val recentResolves = RecentResolveStore(File(dataDir(), "recent_resolves.json"))
 
+    /**
+     * Windows 通知出口（标题, 正文）：由 main 侧接到托盘气泡上（托盘不可用时保持 null，静默忽略）。
+     * 在托盘创建后赋值，之前的通知按「没有托盘」处理。
+     */
+    var notifier: ((String, String) -> Unit)? = null
+
+    /**
+     * 后台服务作用域：Gopeed 任务同步跑在这里。
+     * 不挂窗口组合作用域，因为用户可能在会话中途才把引擎切成 Gopeed（此时启动期 warmUp 早已返回），
+     * 提交成功那一刻也必须能把同步拉起来。
+     */
+    private val serviceScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO
+    )
+
+    /** Gopeed 任务同步：外部引擎接手的任务靠它补上进度/完成/失败（引擎没起就整轮跳过） */
+    val gopeedTaskSync by lazy {
+        GopeedTaskSync(
+            dao = taskDao,
+            baseUrlProvider = {
+                val manual = settings.gopeedManualUrl
+                if (manual.isNotEmpty()) manual
+                else gopeedProvisioner.currentPort().let { port -> if (port > 0) "http://127.0.0.1:$port" else null }
+            },
+            notifier = { title, body -> notifier?.invoke(title, body) },
+            tokenProvider = { settings.gopeedManualToken },
+        )
+    }
+
     val downloadManager: DownloadManager by lazy {
         DownloadManager(
             dao = taskDao,
@@ -118,9 +149,9 @@ class AppServices {
             speedLimitProvider = { settings.speedLimitBytes },
             retryCountProvider = { settings.retryCount },
             externalEngine = { url, name, headers, size ->
-                // false 只表示「用户没启用外部引擎 → 走内置」；一旦启用 Gopeed，任何失败都要抛出去，
+                // null 只表示「用户没启用外部引擎 → 走内置」；一旦启用 Gopeed，任何失败都要抛出去，
                 // 由任务层记为失败并露出原因（用户要求：选了 Gopeed 就一直用 Gopeed，不回退）
-                if (settings.downloadEngine != "gopeed") false
+                if (settings.downloadEngine != "gopeed") null
                 else {
                     if (!gopeedProvisioner.localExe().isFile) {
                         throw IllegalStateException("还没有下载 Gopeed 引擎，请到「设置 → 下载 → 下载引擎」点「一键准备」")
@@ -142,10 +173,16 @@ class AppServices {
                                }
                     val baseUrl = manualUrl.ifEmpty { if (port > 0) "http://127.0.0.1:$port" else "" }
                     if (baseUrl.isEmpty()) throw IllegalStateException("Gopeed 引擎没能启动，详见「打开目录」里的 gopeed.log")
+                    // 每条任务都带上软件设置的下载目录 → 应用下发的任务天然落在同一处
+                    val saveDir = effectiveDownloadDir().absolutePath
                     GopeedClient(baseUrl, settings.gopeedManualToken)
-                        .createTask(url, name, headers, effectiveDownloadDir().absolutePath)
+                        .createTask(url, name, headers, saveDir)
                         .fold(
-                            onSuccess = { true },
+                            onSuccess = { taskId ->
+                                // 已有一条任务在引擎里跑：确保同步在跑（会话中途切引擎时启动期 warmUp 早已返回）
+                                gopeedTaskSync.start(serviceScope)
+                                ExternalHandoff(taskId, saveDir)
+                            },
                             onFailure = { err ->
                                 DiagnosticLog.warn(DiagnosticLog.NETWORK, "gopeed_submit_failed", err.message ?: "")
                                 throw IllegalStateException(err.message ?: "提交到 Gopeed 失败")
@@ -219,6 +256,8 @@ class AppServices {
                         summary = "port=" + gopeedProvisioner.currentPort(),
                     )
                 }
+                // 引擎就绪后开始跟踪已交给 Gopeed 的任务（没有外部任务时每轮零请求）
+                gopeedTaskSync.start(serviceScope)
             }.onFailure { err ->
                 com.yunx.app.util.DiagnosticLog.warn(
                     com.yunx.app.util.DiagnosticLog.NETWORK,

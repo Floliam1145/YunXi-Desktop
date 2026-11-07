@@ -34,6 +34,21 @@ import org.json.JSONObject
 class GopeedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
+ * Gopeed 任务（GET /api/v1/tasks 的 data[]，只保留同步需要的字段）。
+ * @param status    done / running / error / pause ...（completed 判定用 done，失败判定用含 "error"）
+ * @param saveDir   meta.opts.path（下载目录）
+ * @param totalSize meta.res.size（0 = 未知）
+ */
+data class GopeedRemoteTask(
+    val id: String,
+    val status: String,
+    val name: String,
+    val saveDir: String,
+    val downloaded: Long,
+    val totalSize: Long,
+)
+
+/**
  * @param baseUrl Gopeed REST API 地址（默认 http://127.0.0.1:9999）
  * @param token   API Token（Gopeed 未开启 API 认证时可为空）
  */
@@ -56,7 +71,7 @@ class GopeedClient(private val baseUrl: String, private val token: String) {
         fileName: String,
         headers: Map<String, String>,
         saveDir: String?,
-    ): Result<Unit> = call {
+    ): Result<String> = call {
         val req = JSONObject().put("url", url)
         if (headers.isNotEmpty()) {
             val headerObj = JSONObject()
@@ -73,9 +88,44 @@ class GopeedClient(private val baseUrl: String, private val token: String) {
                 .POST(HttpRequest.BodyPublishers.ofString(body, Charsets.UTF_8))
                 .build()
         )
-        // data = taskId，这里只要「提交成功」这个事实
-        okData(resp, "提交下载任务到 Gopeed 失败")
-        Unit
+        // data = taskId（字符串）；拿不到就没法后续跟踪进度与完成，按失败处理
+        val taskId = when (val data = okData(resp, "提交下载任务到 Gopeed 失败")) {
+            is String -> data.trim()
+            is JSONObject -> data.optString("id").trim()
+            else -> ""
+        }
+        if (taskId.isBlank()) throw GopeedException("提交下载任务到 Gopeed 失败：Gopeed 没有返回任务 id")
+        taskId
+    }
+
+    /** 全量任务列表（GET /api/v1/tasks）；只取同步需要的字段 */
+    fun tasks(): Result<List<GopeedRemoteTask>> = call {
+        val data = okData(send(newRequest("/api/v1/tasks").GET().build()), "查询 Gopeed 任务列表失败")
+        val arr = data as? org.json.JSONArray ?: throw GopeedException("查询 Gopeed 任务列表失败：返回内容不是数组")
+        buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id").trim()
+                if (id.isBlank()) continue
+                val meta = o.optJSONObject("meta") ?: JSONObject()
+                val opts = meta.optJSONObject("opts") ?: JSONObject()
+                val res = meta.optJSONObject("res") ?: JSONObject()
+                // 文件名：opts.name 优先，空则用 res.files[0].name
+                val name = opts.optString("name").trim().ifBlank {
+                    res.optJSONArray("files")?.optJSONObject(0)?.optString("name")?.trim().orEmpty()
+                }
+                add(
+                    GopeedRemoteTask(
+                        id = id,
+                        status = o.optString("status").trim(),
+                        name = name,
+                        saveDir = opts.optString("path").trim(),
+                        downloaded = o.optJSONObject("progress")?.optLong("downloaded") ?: 0L,
+                        totalSize = res.optLong("size").coerceAtLeast(0L),
+                    )
+                )
+            }
+        }
     }
 
     // ---------- 内部实现 ----------

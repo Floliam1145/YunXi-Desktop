@@ -134,8 +134,10 @@ private fun DownloadTaskRow(
                     when (t.status) {
                         DownloadTaskEntity.STATUS_DOWNLOADING, DownloadTaskEntity.STATUS_PENDING ->
                             TextButton(onClick = { services.downloadManager.pause(t.id) }) { Text("暂停") }
-                        // 外部引擎（Gopeed）接管的任务不能"继续"：那会让内置引擎再下一遍
-                        DownloadTaskEntity.STATUS_EXTERNAL -> Unit
+                        // 外部引擎（Gopeed）接管的任务不能"继续"：那会让内置引擎再下一遍。
+                        // 但目标目录提交时就定了，给一个「打开目录」直接开下载文件夹。
+                        DownloadTaskEntity.STATUS_EXTERNAL ->
+                            TextButton(onClick = { openDownloadFolder(t.savePath, services.effectiveDownloadDir()) }) { Text("打开目录") }
                         else ->
                             TextButton(onClick = { services.downloadManager.start(t.id) }) { Text("继续") }
                     }
@@ -189,8 +191,24 @@ private fun statusText(t: DownloadTaskEntity, speedBps: Long?): String = when (t
     DownloadTaskEntity.STATUS_PAUSED -> "已暂停（" + formatSize(t.downloadedSize) + "）"
     DownloadTaskEntity.STATUS_COMPLETED -> "已完成 → " + t.savePath
     DownloadTaskEntity.STATUS_FAILED -> "失败"
-    DownloadTaskEntity.STATUS_EXTERNAL -> "已交给 Gopeed（由 Gopeed 下载）"
+    DownloadTaskEntity.STATUS_EXTERNAL -> "已交给 Gopeed"
     else -> "未知"
+}
+
+/**
+ * 「打开目录」：外部引擎任务的 savePath 是「下载目录 + 分隔符」，完成任务的 savePath 是文件路径。
+ * 目录还没建出来（引擎刚接手）时退回设置的下载目录，避免开到盘根。
+ */
+private fun openDownloadFolder(savePath: String, fallback: File) {
+    val dirHint = savePath.endsWith("/") || savePath.endsWith("\\")
+    val f = File(savePath)
+    val target: File = when {
+        savePath.isBlank() -> fallback
+        f.isDirectory -> f
+        dirHint -> fallback
+        else -> f.parentFile?.takeIf { it.isDirectory } ?: fallback
+    }
+    runCatching { Desktop.getDesktop().open(target) }
 }
 
 /** 能就地预览的图片类型（视频/文档交给系统默认程序） */

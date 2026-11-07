@@ -49,7 +49,8 @@ class JsonDownloadTaskStore(private val file: File) : DownloadTaskDao {
                             cleanupId = o.optString("cleanupId"),
                             platform = o.optString("platform"),
                             avgSpeed = o.optLong("avgSpeed"),
-                            createTime = o.optLong("createTime")
+                            createTime = o.optLong("createTime"),
+                            externalTaskId = o.optString("externalTaskId")
                         )
                     )
                 }
@@ -79,6 +80,7 @@ class JsonDownloadTaskStore(private val file: File) : DownloadTaskDao {
                     .put("platform", t.platform)
                     .put("avgSpeed", t.avgSpeed)
                     .put("createTime", t.createTime)
+                    .put("externalTaskId", t.externalTaskId)
             )
         }
         file.parentFile?.mkdirs()

@@ -1,12 +1,16 @@
 /*
  * YunX Desktop - AGPL-3.0.
  * 上游用 Android WebView 在页面里执行 JS 取直链（抖音/快手/小红书等）。桌面端没有 WebView，这里改用
- * **本机已安装的 Chromium 系浏览器（Edge/Chrome）无头实例 + CDP**：
+ * **本机已安装的浏览器无头实例**，两套后端都只靠 JDK 自带能力，无第三方依赖：
  *
- *   · 会话复用：浏览器进程与页面 target 在进程内保持，空闲 [IDLE_TIMEOUT_MS] 后由清理线程回收
- *     （冷启约 6s，复用后约 0.3s —— 连续解析多条视频时差别很大）；
+ *   · Chromium 系（Edge/Chrome）→ DevTools Protocol (CDP)；
+ *   · Firefox → WebDriver BiDi（Firefox 已移除 CDP 支持，只能用 BiDi）。
+ *   Chromium 优先（原行为不变），找不到或流程失败时再退到 Firefox。
+ *
+ * 共同约定：
  *   · 独立临时 profile + 自动挑选的空闲调试端口，不碰用户日常浏览器数据；
- *   · 结束按**调试端口**找到宿主进程杀整棵树（绝不按进程名杀浏览器）。
+ *   · 结束按**调试端口**找到宿主进程杀整棵树（绝不按进程名杀浏览器）；
+ *   · 异常/超时路径同样要回收进程与临时 profile。
  */
 package com.yunx.app.data.network.video
 
@@ -36,6 +40,9 @@ object HeadlessWebView {
     private const val READY_TIMEOUT_MS = 25_000L
     private const val POLL_INTERVAL_MS = 350L
 
+    /** 等 Firefox 的 BiDi 端点上线的上限（与 Chromium 的 12s 对齐） */
+    private const val BIDI_CONNECT_TIMEOUT_MS = 12_000L
+
     private val http: HttpClient = HttpClient.newBuilder()
         .connectTimeout(java.time.Duration.ofSeconds(5))
         .build()
@@ -55,6 +62,8 @@ object HeadlessWebView {
     /**
      * 打开 [url]、按 [readyCheckJs] 轮询、就绪后执行 [extractJs]。
      *
+     * 先试 Chromium 系（CDP），找不到浏览器或该分支失败时再试 Firefox（WebDriver BiDi）。
+     *
      * @param cookieHeader 注入本次无头会话的 Cookie 头（`a=1; b=2` 形态）；空 = 匿名访问
      * @param cookieDomain Cookie 的 domain（如 `douyin.com`）；空 = 取 [url] 的 host
      * @return 结果字符串；无浏览器/超时/出错返回 null。
@@ -72,9 +81,27 @@ object HeadlessWebView {
     ): String? = withContext(Dispatchers.IO) {
         // 实测：复用无头浏览器反而更慢（每次 3–5s，冷启约 2.4s），因为 CDP 握手与建 target 的开销
         // 大于浏览器启动本身。所以每次解析用完即关，只保留「按端口杀树」的清理保证。
+        val chromium = findChromium()
+        val firefox = findFirefox()
+        if (chromium == null && firefox == null) {
+            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_no_browser", summary = "未找到 Edge/Chrome/Firefox")
+            return@withContext null
+        }
+        if (chromium != null) {
+            val result = try {
+                runExtract(
+                    chromium, url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs,
+                    extraDocumentStartJs, cookieHeader, cookieDomain,
+                )
+            } finally {
+                closeSession()
+            }
+            if (result != null) return@withContext result
+        }
+        if (firefox == null) return@withContext null
         try {
-            runExtract(
-                url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs,
+            runExtractFirefox(
+                firefox, url, userAgent, readyCheckJs, extractJs, timeoutMs, pollIntervalMs,
                 extraDocumentStartJs, cookieHeader, cookieDomain,
             )
         } finally {
@@ -82,7 +109,10 @@ object HeadlessWebView {
         }
     }
 
+    // ---------- CDP 分支（Chromium 系） ----------
+
     private fun runExtract(
+        browser: Browser,
         url: String,
         userAgent: String,
         readyCheckJs: String,
@@ -93,7 +123,7 @@ object HeadlessWebView {
         cookieHeader: String,
         cookieDomain: String,
     ): String? {
-        val session = obtainSession() ?: return null
+        val session = obtainSession(browser) ?: return null
         val target = createTarget(session.port, "about:blank") ?: return null
         val ws = runCatching { WsClient(target).also { it.connect() } }.getOrNull() ?: return null
         return try {
@@ -129,6 +159,224 @@ object HeadlessWebView {
             runCatching { ws.send("Page.close") }
             runCatching { ws.close() }
         }
+    }
+
+    // ---------- BiDi 分支（Firefox） ----------
+
+    @Volatile private var firefoxProcess: Process? = null
+    private var firefoxHookInstalled = false
+
+    /**
+     * Firefox 无头实例 + WebDriver BiDi：与 CDP 分支等价（Cookie/预置脚本注入 → 导航 → 轮询就绪 → 抽取）。
+     * Firefox 不复用会话（每次都是新临时 profile），进程与 profile 在 finally 里无条件回收。
+     */
+    private fun runExtractFirefox(
+        browser: Browser,
+        url: String,
+        userAgent: String,
+        readyCheckJs: String,
+        extractJs: String,
+        timeoutMs: Long,
+        pollIntervalMs: Long,
+        extraDocumentStartJs: List<String>,
+        cookieHeader: String,
+        cookieDomain: String,
+    ): String? {
+        val port = freePort()
+        val profile = File(System.getProperty("java.io.tmpdir"), "yunx-firefox-" + System.nanoTime())
+        runCatching { profile.mkdirs() }
+        val process = runCatching {
+            ProcessBuilder(
+                browser.absolutePath,
+                "--headless",
+                "--remote-debugging-port=" + port,
+                // 独立临时 profile + --no-remote：不碰日常 profile，也不把本次实例转发给已在运行的 Firefox
+                "--profile=" + profile.absolutePath,
+                "--no-remote",
+            ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+        }.getOrNull()
+        if (process == null) {
+            runCatching { profile.deleteRecursively() }
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_firefox_error",
+                summary = "启动失败: " + browser.absolutePath
+            )
+            return null
+        }
+        firefoxProcess = process
+        installFirefoxShutdownHook()
+        var ws: WsClient? = null
+        return try {
+            // Firefox 不提供 /json/version，BiDi 端点固定是 ws://127.0.0.1:<port>/session
+            val client = connectBiDi(port, BIDI_CONNECT_TIMEOUT_MS)
+            if (client == null) {
+                DiagnosticLog.log(
+                    DiagnosticLog.NETWORK, "headless_firefox_error",
+                    summary = "BiDi 端点未就绪: port=" + port
+                )
+                return null
+            }
+            ws = client
+            // 连接后必须先 session.new 建立会话，之后命令直接挂在会话上（消息里不带 sessionId）
+            if (!biDiNewSession(client)) {
+                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_firefox_error", summary = "session.new 失败")
+                return null
+            }
+            val context = biDiTopContext(client)
+            if (context == null) {
+                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_firefox_error", summary = "取不到 browsingContext")
+                return null
+            }
+            if (userAgent.isNotBlank()) biDiUserAgent(client, context, userAgent)
+            // 预置脚本必须在导航前挂上，才能拿到页面自己发出的请求
+            for (script in extraDocumentStartJs) biDiAddPreloadScript(client, script)
+            // 同 CDP：Cookie 必须随导航请求发出，导航之后再设就晚了
+            if (cookieHeader.isNotBlank()) injectCookiesBiDi(client, cookieHeader, cookieDomain, url)
+            client.send(
+                "browsingContext.navigate",
+                JSONObject().put("context", context).put("url", url).put("wait", "none"),
+            )
+
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var ready = false
+            while (System.currentTimeMillis() < deadline) {
+                Thread.sleep(pollIntervalMs)
+                val v = biDiEval(client, context, readyCheckJs, awaitPromise = true) ?: continue
+                if (v == "true" || v == "1") { ready = true; break }
+            }
+            if (!ready) {
+                DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_not_ready", summary = url.take(80))
+                return null
+            }
+            biDiEval(client, context, toExtractFunction(extractJs), awaitPromise = true)
+        } catch (t: Throwable) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_firefox_error",
+                summary = t.message ?: t.javaClass.simpleName
+            )
+            null
+        } finally {
+            runCatching { ws?.close() }
+            cleanupFirefox(process, port, profile)
+        }
+    }
+
+    /** JVM 退出时也要能回收 Firefox；钩子只装一次，避免每次解析累积 */
+    private fun installFirefoxShutdownHook() {
+        synchronized(this) {
+            if (firefoxHookInstalled) return
+            firefoxHookInstalled = true
+            Runtime.getRuntime().addShutdownHook(Thread { runCatching { firefoxProcess?.destroyForcibly() } })
+        }
+    }
+
+    /** 回收：杀进程树 → 等它真正退出（Windows 上句柄没释放删不掉 profile）→ 删临时 profile */
+    private fun cleanupFirefox(process: Process?, port: Int, profile: File) {
+        firefoxProcess = null
+        runCatching { process?.destroy() }
+        runCatching { killByPort(port) }
+        runCatching { process?.waitFor(3, TimeUnit.SECONDS) }
+        repeat(3) {
+            if (profile.deleteRecursively() || !profile.exists()) return
+            runCatching { Thread.sleep(300) }
+        }
+    }
+
+    /** Firefox 的 BiDi 端点固定是 /session（没有 /json/version），只能靠 WebSocket 连上来判断就绪 */
+    private fun connectBiDi(port: Int, timeoutMs: Long): WsClient? {
+        val wsUrl = "ws://127.0.0.1:" + port + "/session"
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val client = runCatching { WsClient(wsUrl).also { it.connect() } }.getOrNull()
+            if (client != null) return client
+            Thread.sleep(300)
+        }
+        return null
+    }
+
+    private fun biDiNewSession(ws: WsClient): Boolean {
+        val resp = ws.send("session.new", JSONObject().put("capabilities", JSONObject())) ?: return false
+        return !resp.has("error")
+    }
+
+    private fun biDiTopContext(ws: WsClient): String? = runCatching {
+        val tree = ws.send("browsingContext.getTree", JSONObject()) ?: return null
+        val contexts = tree.optJSONObject("result")?.optJSONArray("contexts") ?: return null
+        (0 until contexts.length()).map { contexts.getJSONObject(it) }
+            .firstOrNull { it.optString("context").isNotBlank() }?.optString("context")
+    }.getOrNull()
+
+    /** BiDi 的 UA 覆盖是可选能力（老版本不认），失败只记一行，按默认 UA 继续 */
+    private fun biDiUserAgent(ws: WsClient, context: String, userAgent: String) {
+        val resp = ws.send(
+            "emulation.setUserAgentOverride",
+            JSONObject().put("userAgent", userAgent).put("context", context),
+        )
+        if (resp == null || resp.has("error")) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_firefox_ua_failed",
+                summary = resp?.optJSONObject("error")?.optString("message").orEmpty().take(120)
+            )
+        }
+    }
+
+    /** preload 脚本是**函数体**：必须包成 `() => { … }`，直接给语句会被 BiDi 当语法错误拒收 */
+    private fun biDiAddPreloadScript(ws: WsClient, js: String) {
+        val resp = ws.send(
+            "script.addPreloadScript",
+            JSONObject().put("functionDeclaration", "() => {\n" + js + "\n}"),
+        )
+        if (resp == null || resp.has("error")) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_firefox_preload_failed",
+                summary = resp?.optJSONObject("error")?.optString("message").orEmpty().take(120)
+            )
+        }
+    }
+
+    /**
+     * 执行一段脚本并取回字符串值。BiDi 的结果是远程值包装（`{"type":"string","value":"…"}` 这类），
+     * 取值必须走 [biDiValue]，否则拿回来的是整段 JSON。
+     */
+    private fun biDiEval(ws: WsClient, context: String, expression: String, awaitPromise: Boolean): String? {
+        val resp = ws.send(
+            "script.evaluate",
+            JSONObject()
+                .put("expression", expression)
+                .put("target", JSONObject().put("context", context))
+                .put("awaitPromise", awaitPromise),
+        ) ?: return null
+        resp.optJSONObject("error")?.let {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_firefox_eval_error",
+                summary = it.optString("message").take(160)
+            )
+            return null
+        }
+        return biDiValue(resp.optJSONObject("result")?.opt("result"))
+    }
+
+    /** 解 BiDi 远程值：{"type":"string","value":…} / {"type":"base64",…} / 个别实现直接给标量 */
+    private fun biDiValue(raw: Any?): String? = when (raw) {
+        null, JSONObject.NULL -> null
+        is String -> raw
+        is JSONObject -> when (raw.optString("type")) {
+            "string" -> raw.optString("value")
+            "base64" -> runCatching {
+                String(java.util.Base64.getDecoder().decode(raw.optString("value")), Charsets.UTF_8)
+            }.getOrNull()
+            else -> raw.opt("value")?.toString()
+        }
+        else -> raw.toString()
+    }
+
+    /** 调用方传的是 IIFE（`(function(){…})()`）时原样求值；传裸语句时包一层，避免语法错误 */
+    private fun toExtractFunction(js: String): String {
+        val t = js.trim()
+        return if (t.startsWith("(") || t.startsWith("function") || t.startsWith("async")) t
+        else "(function(){ " + t + " })()"
     }
 
     // ---------- Cookie 注入 ----------
@@ -185,14 +433,57 @@ object HeadlessWebView {
         }
     }
 
+    /**
+     * 用 BiDi `storage.setCookie` 逐条注入（CDP 的批量 `Network.setCookies` 在 BiDi 没有对应物）。
+     * 同样失败不抛、日志不写明文。
+     */
+    private fun injectCookiesBiDi(ws: WsClient, cookieHeader: String, cookieDomain: String, url: String) {
+        val rawDomain = cookieDomain.ifBlank { runCatching { URI.create(url).host }.getOrNull().orEmpty() }
+        // BiDi 的 domain 不接受前导点
+        val domain = rawDomain.removePrefix(".")
+        if (domain.isBlank()) {
+            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_cookie_inject_failed", summary = "无法确定 cookie 域")
+            return
+        }
+        var ok = 0
+        val failed = ArrayList<String>()
+        for (raw in cookieHeader.split(';')) {
+            val part = raw.trim()
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            val name = part.substring(0, eq).trim()
+            if (name.isEmpty()) continue
+            val cookie = JSONObject()
+                .put("name", name)
+                // BiDi 的 cookie 值是 BytesValue：{"type":"string","value":"…"}
+                .put("value", JSONObject().put("type", "string").put("value", part.substring(eq + 1).trim()))
+                .put("domain", domain)
+                .put("path", "/")
+            val resp = ws.send("storage.setCookie", JSONObject().put("cookie", cookie))
+            if (resp == null || resp.has("error")) {
+                failed.add(name)
+            } else {
+                ok++
+            }
+        }
+        if (failed.isNotEmpty()) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_cookie_inject_failed",
+                summary = "domain=" + domain + " 失败 " + failed.size + " 条: " + failed.joinToString(",").take(120)
+            )
+        }
+        if (ok > 0 && failed.isEmpty()) {
+            DiagnosticLog.log(
+                DiagnosticLog.NETWORK, "headless_cookie_injected",
+                summary = "domain=" + domain + " 注入 " + ok + " 条"
+            )
+        }
+    }
+
     // ---------- 会话管理 ----------
 
-    private fun obtainSession(): Session? = synchronized(this) {
+    private fun obtainSession(browser: Browser): Session? = synchronized(this) {
         shared?.let { if (it.process.isAlive) return it else closeSessionLocked() }
-        val browser = findBrowser() ?: run {
-            DiagnosticLog.log(DiagnosticLog.NETWORK, "headless_no_browser", summary = "未找到 Edge/Chrome")
-            return null
-        }
         val port = freePort()
         val profile = File(System.getProperty("java.io.tmpdir"), "yunx-headless-" + System.nanoTime())
         val process = runCatching {
@@ -254,11 +545,27 @@ object HeadlessWebView {
 
     // ---------- 浏览器定位 / 端口 ----------
 
-    private class Browser(val name: String, val executable: File) {
+    private enum class Engine { CHROMIUM, FIREFOX }
+
+    private class Browser(val name: String, val executable: File, val engine: Engine) {
         val absolutePath: String get() = executable.absolutePath
     }
 
-    private fun findBrowser(): Browser? {
+    /** `-Dyunx.browser=<exe>` 手工指定（企业定制安装路径）；浏览器名以 firefox 开头即按 Firefox 处理 */
+    private fun overrideBrowser(): Browser? {
+        val raw = System.getProperty("yunx.browser")?.takeIf { it.isNotBlank() } ?: return null
+        val exe = File(raw)
+        if (!exe.isFile) return null
+        val firefox = exe.name.startsWith("firefox", ignoreCase = true)
+        return Browser(
+            if (firefox) "Mozilla Firefox" else exe.nameWithoutExtension,
+            exe,
+            if (firefox) Engine.FIREFOX else Engine.CHROMIUM,
+        )
+    }
+
+    private fun findChromium(): Browser? {
+        overrideBrowser()?.let { if (it.engine == Engine.CHROMIUM) return it }
         val candidates = listOf(
             "Microsoft Edge" to listOf(
                 "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
@@ -270,9 +577,23 @@ object HeadlessWebView {
             ),
         )
         for ((name, paths) in candidates) {
-            paths.map(::File).firstOrNull { it.isFile }?.let { return Browser(name, it) }
+            paths.map(::File).firstOrNull { it.isFile }?.let { return Browser(name, it, Engine.CHROMIUM) }
         }
         return null
+    }
+
+    private fun findFirefox(): Browser? {
+        overrideBrowser()?.let { if (it.engine == Engine.FIREFOX) return it }
+        val pf = System.getenv("ProgramFiles").orEmpty().ifBlank { "C:/Program Files" }
+        val pf86 = System.getenv("ProgramFiles(x86)").orEmpty().ifBlank { "C:/Program Files (x86)" }
+        val lad = System.getenv("LOCALAPPDATA").orEmpty()
+        val paths = listOf(
+            "$pf/Mozilla Firefox/firefox.exe",
+            "$pf86/Mozilla Firefox/firefox.exe",
+            if (lad.isBlank()) "" else "$lad/Mozilla Firefox/firefox.exe",
+        ).filter { it.isNotBlank() }
+        return paths.map(::File).firstOrNull { it.isFile }
+            ?.let { Browser("Mozilla Firefox", it, Engine.FIREFOX) }
     }
 
     private fun freePort(): Int {
@@ -331,8 +652,9 @@ object HeadlessWebView {
         }
     }
 
-    // ---------- 极简 CDP 客户端 ----------
+    // ---------- 极简 CDP / BiDi 客户端 ----------
 
+    /** 两套协议的消息格式一致（`{id, method, params}` → `{id, result | error}`），因此共用这一个客户端 */
     private class WsClient(private val wsUrl: String) {
         private val id = AtomicLong(0)
         private val pending = ConcurrentHashMap<Long, CompletableFuture<JSONObject>>()

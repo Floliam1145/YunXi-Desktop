@@ -162,18 +162,23 @@ fun main() = application {
             )
             t.install()
             tray = t
+            // 后台组件的 Windows 通知出口（Gopeed 任务同步的「下载完成」走这里；托盘不可用时保持 null）
+            services.notifier = { title, body -> t.notify(title, body) }
         }
         LaunchedEffect(exitRequested) {
             if (exitRequested) { tray?.dispose(); exitApplication() }
         }
 
         // ---- 下载完成 → 托盘气泡通知 ----
+        // 外部引擎（Gopeed）任务的完成通知由 GopeedTaskSync 发（它才知道是引擎完成而非本机完成），
+        // 这里跳过 prev == STATUS_EXTERNAL，避免同一个任务弹两次气泡。
         val tasks by services.taskDao.observeAll().collectAsState(initial = emptyList())
         val seenStatus = remember { mutableMapOf<Long, Int>() }
         LaunchedEffect(tasks) {
             tasks.forEach { task ->
                 val prev = seenStatus[task.id]
                 if (prev != null && prev != DownloadTaskEntity.STATUS_COMPLETED &&
+                    prev != DownloadTaskEntity.STATUS_EXTERNAL &&
                     task.status == DownloadTaskEntity.STATUS_COMPLETED
                 ) {
                     tray?.notify("下载完成", task.fileName)

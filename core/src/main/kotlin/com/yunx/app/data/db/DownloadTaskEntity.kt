@@ -19,7 +19,9 @@ data class DownloadTaskEntity(
     val cleanupId: String = "",
     val platform: String = "",
     val avgSpeed: Long = 0,
-    val createTime: Long = System.currentTimeMillis()
+    val createTime: Long = System.currentTimeMillis(),
+    /** 外部引擎（Gopeed）任务 id：STATUS_EXTERNAL 期间靠它轮询进度与完成状态；内置任务为空串 */
+    val externalTaskId: String = ""
 ) {
     companion object {
         const val STATUS_PENDING = 0

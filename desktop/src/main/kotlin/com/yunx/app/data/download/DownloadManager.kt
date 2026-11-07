@@ -64,6 +64,13 @@ data class DownloadStats(
     val chunkCount: Int = 1       // 分片（线程）数
 )
 
+/**
+ * 外部引擎（Gopeed）提交结果。
+ * @param taskId  引擎侧任务 id，用于后续轮询进度/完成状态
+ * @param saveDir 引擎实际使用的下载目录（本机任务记录保存为「目录 + 分隔符」，供「打开目录」用）
+ */
+data class ExternalHandoff(val taskId: String, val saveDir: String)
+
 private const val TAG = "YunX-DL"
 
 /** 单文件 Range 分片的安全并发上限。迅雷等 CDN 对单文件并发 Range 有阈值，
@@ -173,10 +180,11 @@ class DownloadManager(
     /** 通知栏显示下载速度开关（false 时仅显示通知，隐藏速度） */
     private val showSpeedProvider: () -> Boolean = { true },
     /**
-     * 外部下载引擎（Gopeed）钩子：返回 true = 任务已交给外部引擎，内置分片下载不再启动；
-     * 返回 false = 未配置或提交失败，静默回退内置流程（任务不会丢）。
+     * 外部下载引擎（Gopeed）钩子：返回 null = 未启用（走内置流程）；
+     * 返回提交结果 = 任务已交给外部引擎，内置分片下载不再启动。
+     * 抛异常 = 已启用但提交失败（由 enqueue 记为失败任务）。
      */
-    private val externalEngine: (suspend (url: String, fileName: String, headers: Map<String, String>, size: Long) -> Boolean)? = null
+    private val externalEngine: (suspend (url: String, fileName: String, headers: Map<String, String>, size: Long) -> ExternalHandoff?)? = null
 ) {
     private val credentialCipher: CredentialCipher = FileCredentialCipher(java.io.File(System.getProperty("user.home"), ".yunx-credential.key"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -299,13 +307,13 @@ class DownloadManager(
                 .ifBlank { "download_${System.currentTimeMillis()}" }
         }
         // 外部引擎（Gopeed）：提交成功只留一条展示记录（STATUS_EXTERNAL），不启动内置分片下载。
-        // 返回 false = 用户没启用外部引擎（走内置）；**抛异常 = 已启用但失败** —— 按用户要求
+        // 返回 null = 用户没启用外部引擎（走内置）；**抛异常 = 已启用但失败** —— 按用户要求
         // 「选了 Gopeed 就一直用 Gopeed，直到主动切回内置」，此时任务记为失败并露出原因，
         // 绝不静默改用内置引擎（否则用户会以为引擎切换没生效）。
         val engine = externalEngine
         if (engine != null) {
             // 外部提交是阻塞 HTTP（最长 10 秒），放到 IO 线程，避免调用方在 UI 线程上等
-            val handedOff = try {
+            val handoff = try {
                 withContext(Dispatchers.IO) { engine(url, safeName, headers, size) }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -330,7 +338,8 @@ class DownloadManager(
                 Log.w(TAG, "enqueue: 外部引擎提交失败，任务记为失败 id=$failedId")
                 return failedId
             }
-            if (handedOff) {
+            if (handoff != null) {
+                // savePath 记「下载目录 + 分隔符」：「打开目录」按钮据此打开文件夹（完成后才换成真实文件路径）
                 val externalId = dao.insert(
                     DownloadTaskEntity(
                         url = url,
@@ -338,12 +347,13 @@ class DownloadManager(
                         totalSize = size,
                         downloadedSize = 0L,
                         status = DownloadTaskEntity.STATUS_EXTERNAL,
-                        savePath = "",
+                        savePath = handoff.saveDir.trimEnd(File.separatorChar, '/') + File.separator,
                         requestHeadersJson = encodeHeaders(headers),
-                        platform = platform
+                        platform = platform,
+                        externalTaskId = handoff.taskId,
                     )
                 )
-                Log.d(TAG, "enqueue: 已交给 Gopeed id=$externalId fileName=$safeName")
+                Log.d(TAG, "enqueue: 已交给 Gopeed id=$externalId taskId=${handoff.taskId} fileName=$safeName")
                 return externalId
             }
         }
