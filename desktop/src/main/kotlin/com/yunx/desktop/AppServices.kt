@@ -29,6 +29,9 @@ import kotlinx.coroutines.withContext
  */
 class AppServices {
     companion object {
+        /** Gopeed 引擎更新检测间隔：24 小时（避免每次启动都打 GitHub 接口） */
+        private const val GOPEED_CHECK_INTERVAL_MS = 24L * 60 * 60 * 1000
+
         fun dataDir(): File = File(System.getProperty("user.home"), ".yunx-desktop").apply { mkdirs() }
 
         @Volatile
@@ -179,12 +182,30 @@ class AppServices {
         if (settings.downloadEngine != "gopeed") return
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                if (!gopeedProvisioner.localExe().isFile) {
+                val installed = gopeedProvisioner.localExe().isFile
+                if (!installed) {
                     val asset = gopeedProvisioner.fetchLatest().getOrElse { err ->
                         throw IllegalStateException("取 Gopeed 最新版本失败：" + (err.message ?: ""), err)
                     }
                     gopeedProvisioner.download(asset) { }.getOrElse { err ->
                         throw IllegalStateException("下载 Gopeed 引擎失败：" + (err.message ?: ""), err)
+                    }
+                } else if (shouldCheckGopeedUpdate()) {
+                    // 自动检测更新：不阻塞主流程，失败只记日志；有新版本就换掉再起
+                    val latest = gopeedProvisioner.fetchLatest().getOrNull()
+                    val local = gopeedProvisioner.localVersion()
+                    settings.gopeedLastCheck = System.currentTimeMillis()
+                    if (latest != null && gopeedProvisioner.needsUpdate(local, latest.tag)) {
+                        // 覆盖运行中的 exe 前必须先停引擎（Windows 上占用会写失败）
+                        gopeedProvisioner.stop()
+                        gopeedProvisioner.download(latest) { }.getOrElse { err ->
+                            throw IllegalStateException("更新 Gopeed 引擎失败：" + (err.message ?: ""), err)
+                        }
+                        com.yunx.app.util.DiagnosticLog.log(
+                            com.yunx.app.util.DiagnosticLog.OPERATION,
+                            "gopeed_engine_updated",
+                            summary = (local ?: "无") + " -> " + latest.tag,
+                        )
                     }
                 }
                 gopeedProvisioner.launch().getOrElse { err ->
@@ -207,6 +228,10 @@ class AppServices {
             }
         }
     }
+
+    /** 更新检测节流：24 小时内只查一次 GitHub，避免每启动都打接口（未认证每小时仅 60 次） */
+    private fun shouldCheckGopeedUpdate(): Boolean =
+        System.currentTimeMillis() - settings.gopeedLastCheck > GOPEED_CHECK_INTERVAL_MS
 
     /** 暂停所有「下载中/排队中」的任务，返回受影响的任务数（托盘菜单用） */
     suspend fun pauseAllDownloads(): Int {
@@ -265,6 +290,11 @@ class SettingsStore(file: File) {
 
     /** 高级：手填 Token 原值（空 = 引擎没开 API 鉴权，不带 token） */
     val gopeedManualToken: String get() = j.optString("gopeed_token").trim()
+
+    /** 上次自动检测 Gopeed 更新的时间（毫秒），用于节流 */
+    var gopeedLastCheck: Long
+        get() = j.optLong("gopeed_last_check", 0L)
+        set(v) { put("gopeed_last_check", v) }
 
     /** 外观主题：system / light / dark（Compose 可观察，设置里切换后立即生效） */
     private val themeState = mutableStateOf(

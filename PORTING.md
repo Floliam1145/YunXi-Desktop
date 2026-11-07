@@ -668,3 +668,13 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
   点下载即可直接提交给 Gopeed
 - 另修：`gopeedManualUrl` 把「内置默认地址」视为未填 —— 早期版本把 `http://127.0.0.1:9999`
   当作手填值写进了 settings，导致提交时去连 9999（空）而不是引擎的随机端口，全部 ConnectException
+
+#### 第四十三阶段：Gopeed 引擎启动时自动检测更新
+
+- `warmUpGopeedEngine` 增加自动更新分支：已安装时先判断是否到了检测窗口（`gopeed_last_check`，
+  节流 24 小时，避免每次启动都打 GitHub 接口——未认证每小时仅 60 次），
+  到点则 `fetchLatest()` 对比 `localVersion()`，`needsUpdate` 为真就**先 `stop()` 再下载覆盖**（Windows 上
+  运行中的 exe 无法覆盖），完成后重新拉起；结果记 `gopeed_engine_updated` 诊断日志
+- 整体仍在后台协程、失败只记 `gopeed_warmup_failed`，不影响应用启动
+- 于是「选过 Gopeed」之后：每次启动自动【检测更新 → 必要时替换 → 拉起引擎 → 就绪】，
+  用户点下载即可直接提交
