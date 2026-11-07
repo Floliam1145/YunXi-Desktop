@@ -2,6 +2,8 @@ package com.yunx.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -500,9 +502,14 @@ private fun sharePlatformLabel(p: SharePlatform): String = when (p) {
 /** 最近解析的一行：点整行回填输入框，右侧「删除」不触发行点击 */
 @Composable
 private fun RecentResolveRow(item: RecentResolve, onClick: () -> Unit, onDelete: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Row(
+        // indication = null：去掉整块 hover 亮层，改为淡背景；background 在 clickable 之前才铺满整行
         Modifier.fillMaxWidth().heightIn(min = YunxTokens.ListRowMinHeight)
-            .clickable { onClick() }.padding(horizontal = 12.dp, vertical = 8.dp),
+            .then(if (hovered) Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, enabled = true) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -544,8 +551,14 @@ private fun relativeTime(time: Long): String {
 
 @Composable
 private fun FileRow(file: com.yunx.app.data.network.model.ShareFile, loading: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = !loading) { onClick() }.padding(horizontal = 12.dp, vertical = 10.dp),
+        // indication = null：去掉整块 hover 亮层，改为淡背景；background 在 clickable 之前才铺满整行
+        Modifier.fillMaxWidth()
+            .then(if (hovered) Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, enabled = !loading) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FileLeadingIcon(file.thumbnail, file.isdir)

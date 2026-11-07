@@ -7,7 +7,11 @@
  */
 package com.yunx.desktop.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -172,8 +176,14 @@ private fun PlatformCard(
     onLogout: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    // indication = null：默认 hover 亮层在深色主题下像「被选中」，改用 1dp 细边框
+    val cardModifier = Modifier.fillMaxWidth()
+        .then(if (hovered) Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, YunxTokens.CardShape) else Modifier)
+        .clickable(interactionSource = interaction, indication = null, enabled = !busy) { onOpen() }
     Card(
-        Modifier.fillMaxWidth().clickable(enabled = !busy) { onOpen() },
+        cardModifier,
         shape = YunxTokens.CardShape,
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
     ) {
@@ -367,8 +377,14 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
 
 @Composable
 private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownload: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = !busy) { onOpen() }.padding(horizontal = 12.dp, vertical = 10.dp),
+        // indication = null：去掉整块 hover 亮层，改为淡背景；background 在 clickable 之前才铺满整行
+        Modifier.fillMaxWidth()
+            .then(if (hovered) Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)) else Modifier)
+            .clickable(interactionSource = interaction, indication = null, enabled = !busy) { onOpen() }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         FileLeadingIcon(file.thumbnail, file.isdir)
