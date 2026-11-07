@@ -634,3 +634,14 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
   用空 token 提交；引擎未装或起不来 → 返回 false → 回退内置引擎，任务不丢
 - **UI 简化**：对话框主区域只留「引擎状态 + 一键准备 + 检查更新 + 打开目录」；手填地址/Token 收进默认折叠的
   「高级」（留空=全自动），并删除已无人使用的 `gopeedConfigured`
+
+#### 第四十阶段：视频链接识别提示 + Gopeed 引擎跨重启复用
+
+- **识别提示**：`LinkRecognizeHint` 增加视频分支 —— 粘贴视频链接时显示「识别到 哔哩哔哩 视频」/「识别到 抖音 视频」，
+  不再复用「没识别出支持的分享链接（夸克 / UC / …）」那句（它只看网盘链接，会把视频链接判成未识别）；
+  粘贴按钮的 snackbar 同步改为「识别到 XX 视频，正在解析…」
+- **Gopeed 引擎跨重启复用**：pid 文件改为记录 `pid:port`；`launch()` 先 `adoptRunningEngine()` —— 若上次留下的
+  引擎进程仍活着且端口可连，直接接管其端口，不再启动第二个进程。此前应用重启后 `runningPort` 归零，
+  提交任务时会再拉起一个 gopeed.exe，而旧进程占着 bolt 存储锁导致新进程起不来，客户端于是连到死端口
+  报 `ConnectException` 并静默回退内置引擎（诊断日志 `gopeed_submit_failed`）
+- 应用退出（`onCloseRequest`）时 `stop()` 收掉引擎，避免留下孤儿进程污染下次会话

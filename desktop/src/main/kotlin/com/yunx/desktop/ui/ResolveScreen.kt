@@ -356,7 +356,7 @@ private fun ResolveInputArea(
                     // 视频链接会走 VideoLinkParser 自动解析，不能沿用「没识别出分享链接」那句话误导用户
                     snackbar.showSnackbar(
                         when {
-                            video != null -> "已识别：" + video.platform.displayName + " 视频，正在解析…"
+                            video != null -> "识别到 " + video.platform.displayName + " 视频，正在解析…"
                             p != null -> "已识别：" + sharePlatformLabel(p.platform) +
                                 (p.pwd?.let { "，提取码 $it" } ?: "（无需提取码）")
                             else -> "已粘贴，但没识别出支持的分享链接"
@@ -477,8 +477,13 @@ private fun clipboardText(): String? = runCatching {
 @Composable
 private fun LinkRecognizeHint(text: String, modifier: Modifier = Modifier) {
     val parsed = remember(text) { if (text.isBlank()) null else ShareLinkParser.parse(text) }
+    val video = remember(text) {
+        if (text.isBlank()) null else com.yunx.app.data.network.video.VideoLinkParser.parse(text)
+    }
     val hint = when {
         text.isBlank() -> "整段分享文案会自动拆出链接与提取码"
+        // 视频链接不是网盘分享，别再说「没识别出」——直接点明识别到的平台
+        video != null -> "识别到 " + video.platform.displayName + " 视频"
         parsed != null -> "已识别：" + sharePlatformLabel(parsed.platform) +
             (parsed.pwd?.let { "，提取码 $it" } ?: "（无需提取码）")
         else -> "没识别出支持的分享链接（夸克 / UC / 迅雷 / 百度 / 139 / 123）"
@@ -489,7 +494,7 @@ private fun LinkRecognizeHint(text: String, modifier: Modifier = Modifier) {
         style = MaterialTheme.typography.bodySmall,
         color = when {
             text.isBlank() -> MaterialTheme.colorScheme.onSurfaceVariant
-            parsed != null -> MaterialTheme.colorScheme.primary
+            video != null || parsed != null -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.error
         },
         maxLines = 2,
