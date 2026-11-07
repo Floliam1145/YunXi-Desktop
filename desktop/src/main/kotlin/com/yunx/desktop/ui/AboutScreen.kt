@@ -87,7 +87,9 @@ fun AboutScreen(services: AppServices, snackbar: SnackbarHostState) {
                         if (checking) return@OutlinedButton
                         checking = true
                         scope.launch {
-                            val result = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
+                            val result = withContext(Dispatchers.IO) {
+                                UpdateChecker.fetchLatest(includePrerelease = services.settings.acceptPrerelease)
+                            }
                             checking = false
                             when (result) {
                                 is UpdateResult.Success -> {
@@ -115,6 +117,7 @@ fun AboutScreen(services: AppServices, snackbar: SnackbarHostState) {
                 onOpen = { url -> openExternal(url) },
                 onSkip = { tag -> services.settings.skippedVersion = tag; update = null },
                 onDismiss = { update = null },
+                mirrorPrefix = services.settings.githubMirror,
             )
         }
 

@@ -77,6 +77,12 @@ class AppServices {
     }
     val credentialKey = File(dataDir(), "credential.key")
 
+    /** 认证信息备份（导出/导入 accounts.json 与 prefs/video_accounts.json，口令加密） */
+    val authBackup = com.yunx.desktop.app.AuthBackupService(
+        File(dataDir(), "accounts.json"),
+        File(dataDir(), "prefs/video_accounts.json"),
+    )
+
     private val taskFile = File(dataDir(), "download_tasks.json")
     val taskDao = JsonDownloadTaskStore(taskFile)
     /** 解析页「最近解析」记录（手动删除，不自动裁剪） */
@@ -96,6 +102,21 @@ class AppServices {
 
     init {
         XunleiDeviceFingerprint.init(File(dataDir(), "xunlei_fp.properties"))
+        // 网络代理：启动时按设置注入（core 的 HttpClients 会据此重建所有客户端）
+        HttpClients.setProxy(
+            if (settings.proxyEnabled && settings.proxyHost.isNotBlank()) settings.proxyHost else null,
+            settings.proxyPort,
+        )
+    }
+
+    /**
+     * 认证信息导入后重新加载内存副本（DriveAccountStore 的 StateFlow 与视频 Cookie 的 prefs 缓存都要重建）。
+     * 网盘账号：accountStore.reload() 真正重新读盘并刷新 StateFlow。
+     * 视频 Cookie：VideoAccountRepository 包装的是 AppEnv.prefs(...) 的内存 Map，没有重新读盘的入口，
+     * 这里不做假动作——由设置页提示用户重启应用，重启后才会全部生效。
+     */
+    fun reloadAccounts() {
+        accountStore.reload()
     }
 
     /** 暂停所有「下载中/排队中」的任务，返回受影响的任务数（托盘菜单用） */
@@ -183,6 +204,34 @@ class SettingsStore(file: File) {
     var clipboardWatch: Boolean
         get() = j.optBoolean("clipboard_watch", true)
         set(v) { put("clipboard_watch", v) }
+
+    /** 列表缩略图：网盘/分享列表是否按需加载缩略图 */
+    var listThumbnails: Boolean
+        get() = j.optBoolean("list_thumbnails", true)
+        set(v) { put("list_thumbnails", v) }
+
+    /** 检查更新时是否包含 GitHub Pre-release */
+    var acceptPrerelease: Boolean
+        get() = j.optBoolean("accept_prerelease", false)
+        set(v) { put("accept_prerelease", v) }
+
+    /** GitHub 下载镜像前缀（空 = 用内置默认 MIRROR_PREFIX） */
+    var githubMirror: String
+        get() = j.optString("github_mirror", "")
+        set(v) { put("github_mirror", v) }
+
+    /** 网络代理（HTTP）；enabled=false 时忽略 host/port */
+    var proxyEnabled: Boolean
+        get() = j.optBoolean("proxy_enabled", false)
+        set(v) { put("proxy_enabled", v) }
+
+    var proxyHost: String
+        get() = j.optString("proxy_host", "127.0.0.1")
+        set(v) { put("proxy_host", v.trim()) }
+
+    var proxyPort: Int
+        get() = j.optInt("proxy_port", 7890).coerceIn(1, 65535)
+        set(v) { put("proxy_port", v.coerceIn(1, 65535)) }
 
     /** 是否已提示过「程序已收进托盘」（只提示一次） */
     var trayHintShown: Boolean

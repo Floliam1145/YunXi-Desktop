@@ -29,6 +29,7 @@ import com.yunx.desktop.app.UpdateChecker
 /**
  * @param onOpen 用系统浏览器打开链接（发布页 / 安装包直链）
  * @param onSkip 忽略此版本（不再提示该版本，直到出现更新版本）
+ * @param mirrorPrefix 用户配置的镜像前缀（空 = 用内置默认）
  */
 @Composable
 fun UpdateAvailableDialog(
@@ -37,6 +38,7 @@ fun UpdateAvailableDialog(
     onOpen: (String) -> Unit,
     onSkip: (String) -> Unit,
     onDismiss: () -> Unit,
+    mirrorPrefix: String,
 ) {
     val installer = UpdateChecker.installerAsset(release)
     val netdisk = UpdateChecker.netdiskUrl(release.body)
@@ -69,7 +71,7 @@ fun UpdateAvailableDialog(
                             Text(if (a.name.endsWith(".zip", true)) "下载便携版" else "下载安装包")
                         }
                         // 国内直连 GitHub 慢时的兜底通道（上游同款镜像前缀）
-                        OutlinedButton(onClick = { onOpen(UpdateChecker.mirrorUrl(a.downloadUrl)) }) { Text("镜像下载") }
+                        OutlinedButton(onClick = { onOpen(UpdateChecker.mirrorUrl(a.downloadUrl, mirrorPrefix)) }) { Text("镜像下载") }
                     }
                 }
                 netdisk?.let { url ->

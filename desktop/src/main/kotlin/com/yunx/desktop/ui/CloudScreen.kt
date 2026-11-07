@@ -73,6 +73,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
     val accounts by services.accountStore.accounts.collectAsState()
+    // 每个平台当前选中的账号 id：切换账号后靠它触发重绘
+    val activeIds by services.accountStore.activeIds.collectAsState()
     val cloud = services.cloud
     val scope = rememberCoroutineScope()
     var loginDrive by remember { mutableStateOf<DriveId?>(null) }
@@ -87,19 +89,26 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionHeader("网盘")
                 DriveId.entries.forEach { d ->
-                    val acc = accounts[d.name]
+                    val list = accounts.values.filter { it.platform == d.name }.sortedByDescending { it.updatedAt }
+                    val acc = list.firstOrNull { it.id == activeIds[d.name] } ?: list.firstOrNull()
                     val loggedIn = acc != null && acc.isLoggedIn()
                     PlatformCard(
                         drive = d,
                         account = acc,
+                        accounts = list,
                         loggedIn = loggedIn,
                         busy = cloud.operating,
                         onOpen = { if (loggedIn) cloud.selectPlatform(d) else loginDrive = d },
                         onLogin = { loginDrive = d },
                         onWebLogin = { launchWebLogin(services, d, scope, snackbar) },
+                        onSwitch = { id -> services.accountStore.setActive(d.name, id) },
+                        onDelete = { id ->
+                            services.accountStore.remove(id)
+                            scope.launch { snackbar.showSnackbar("已删除账号") }
+                        },
                         onLogout = {
                             scope.launch {
-                                services.login.logout(d.name)
+                                services.login.logout(acc?.id ?: d.name)
                                 snackbar.showSnackbar(d.label + " 已退出登录")
                             }
                         },
@@ -118,7 +127,7 @@ fun CloudScreen(services: AppServices, snackbar: SnackbarHostState) {
                 Text(opened.label, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.width(10.dp))
                 Text(
-                    "已登录：" + (accounts[opened.name]?.nickname ?: ""),
+                    "已登录：" + (services.accountStore.active(opened.name)?.nickname ?: ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
                 )
             }
@@ -171,11 +180,14 @@ private fun visibleFiles(src: List<ShareFile>, query: String, sortKey: Int, desc
 private fun PlatformCard(
     drive: DriveId,
     account: DriveAccount?,
+    accounts: List<DriveAccount>,
     loggedIn: Boolean,
     busy: Boolean,
     onOpen: () -> Unit,
     onLogin: () -> Unit,
     onWebLogin: () -> Unit,
+    onSwitch: (String) -> Unit,
+    onDelete: (String) -> Unit,
     onLogout: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -225,6 +237,11 @@ private fun PlatformCard(
                         }
                         if (loggedIn) {
                             DropdownMenuItem(
+                                text = { Text("添加账号") },
+                                enabled = !busy,
+                                onClick = { menuOpen = false; if (supportsWebLogin(drive)) onWebLogin() else onLogin() },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("退出") },
                                 enabled = !busy,
                                 onClick = { menuOpen = false; onLogout() },
@@ -236,6 +253,34 @@ private fun PlatformCard(
                                 onClick = { menuOpen = false; onLogin() },
                             )
                         }
+                    }
+                }
+            }
+            // 同平台存了多个账号时：逐行切换 / 删除（单账号时卡片与原来一致）
+            if (accounts.size > 1) {
+                HorizontalDivider(Modifier.padding(top = 6.dp))
+                accounts.forEach { a ->
+                    val current = a.id == account?.id
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable(enabled = !busy && !current) { onSwitch(a.id) }
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            a.nickname.ifBlank { a.id },
+                            Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (current) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        if (current) {
+                            Text("当前", style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(4.dp))
+                        }
+                        TextButton(onClick = { onDelete(a.id) }, enabled = !busy) { Text("删除") }
                     }
                 }
             }
@@ -367,6 +412,7 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
                             CloudRow(
                                 file = f,
                                 busy = cloud.operating,
+                                showThumbnails = services.settings.listThumbnails,
                                 onOpen = { if (f.isdir) cloud.openFolder(f) },
                                 onDownload = { if (f.isdir) cloud.downloadFolder(f) else cloud.downloadFile(f) },
                             )
@@ -380,7 +426,13 @@ private fun BrowsePane(services: AppServices, snackbar: SnackbarHostState, scope
 }
 
 @Composable
-private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownload: () -> Unit) {
+private fun CloudRow(
+    file: ShareFile,
+    busy: Boolean,
+    showThumbnails: Boolean,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
@@ -391,7 +443,7 @@ private fun CloudRow(file: ShareFile, busy: Boolean, onOpen: () -> Unit, onDownl
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileLeadingIcon(file.thumbnail, file.isdir)
+        FileLeadingIcon(if (showThumbnails) file.thumbnail else null, file.isdir)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(file.fname, maxLines = 1)

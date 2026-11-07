@@ -53,10 +53,17 @@ data class DriveAccount(
 /**
  * 账号持久化：JSON 文件 + 内存 StateFlow（Room 替换）。
  */
-class DriveAccountStore(private val file: File) {
+class DriveAccountStore(
+    private val file: File,
+    private val activeFile: File = File(file.parentFile, "accounts_active.json"),
+) {
 
     private val _accounts = MutableStateFlow(load())
     val accounts: StateFlow<Map<String, DriveAccount>> = _accounts.asStateFlow()
+
+    /** 平台 → 当前选中账号 id（UI 也订阅它，切换账号后重绘） */
+    private val _activeIds = MutableStateFlow(loadActive())
+    val activeIds: StateFlow<Map<String, String>> = _activeIds.asStateFlow()
 
     private fun load(): Map<String, DriveAccount> {
         if (!file.exists()) return emptyMap()
@@ -101,7 +108,63 @@ class DriveAccountStore(private val file: File) {
         file.writeText(arr.toString(2), Charsets.UTF_8)
     }
 
+    private fun loadActive(): Map<String, String> {
+        if (!activeFile.exists()) return emptyMap()
+        return runCatching {
+            val o = JSONObject(activeFile.readText(Charsets.UTF_8))
+            buildMap {
+                o.keys().forEach { k ->
+                    val v = o.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun persistActive() {
+        activeFile.parentFile?.mkdirs()
+        activeFile.writeText(JSONObject(_activeIds.value).toString(2), Charsets.UTF_8)
+    }
+
+    /**
+     * 重新读盘并刷新内存副本。
+     * 外部（认证备份导入）直接改写了 JSON 文件后调用，否则 StateFlow 仍是旧账号，
+     * 且下一次 set() 会把文件覆盖回旧内容。
+     */
+    fun reload() {
+        _accounts.value = load()
+        _activeIds.value = loadActive()
+    }
+
     fun account(id: String): DriveAccount? = _accounts.value[id]
+
+    /** 某平台的全部账号（按 updatedAt 降序） */
+    fun accountsOf(platform: String): List<DriveAccount> =
+        _accounts.value.values.filter { it.platform == platform }.sortedByDescending { it.updatedAt }
+
+    /** 某平台当前选中的账号：优先 active，其次该平台第一个；没有则 null */
+    fun active(platform: String): DriveAccount? {
+        val list = accountsOf(platform)
+        if (list.isEmpty()) return null
+        val id = _activeIds.value[platform]
+        return list.firstOrNull { it.id == id } ?: list.first()
+    }
+
+    /** 选中某平台的一个账号（按 account.id） */
+    fun setActive(platform: String, id: String) {
+        if (_accounts.value[id]?.platform != platform) return
+        _activeIds.value = _activeIds.value + (platform to id)
+        persistActive()
+    }
+
+    /** 为某平台生成一个新账号 id：首次为平台名本身（兼容旧数据），之后为 "<PLATFORM>#2"、"<PLATFORM>#3"… */
+    fun nextIdFor(platform: String): String {
+        val keys = _accounts.value.keys
+        if (keys.none { it == platform || it.startsWith(platform + "#") }) return platform
+        var n = 2
+        while (keys.contains(platform + "#" + n)) n++
+        return platform + "#" + n
+    }
 
     fun set(account: DriveAccount) {
         _accounts.value = _accounts.value + (account.id to account.copy(updatedAt = System.currentTimeMillis()))
@@ -109,8 +172,14 @@ class DriveAccountStore(private val file: File) {
     }
 
     fun remove(id: String) {
+        val platform = _accounts.value[id]?.platform
         _accounts.value = _accounts.value - id
         persist()
+        // 删掉当前账号后回退到该平台第一个（active() 本身也会兜底）
+        if (platform != null && _activeIds.value[platform] == id) {
+            _activeIds.value = _activeIds.value - platform
+            persistActive()
+        }
     }
 }
 
@@ -133,13 +202,26 @@ class DriveLogin(private val store: DriveAccountStore) {
 
     fun account(id: String): DriveAccount? = store.account(id)
 
+    /** 该平台当前选中的账号（解析与浏览取凭证都用它） */
+    fun active(platform: String): DriveAccount? = store.active(platform)
+
+    /** 新登录落库：该平台已有账号就新增一个 id 并切为当前，不覆盖旧账号 */
+    private fun saveNew(account: DriveAccount): DriveAccount {
+        val id = store.nextIdFor(account.platform)
+        val saved = account.copy(id = id)
+        store.set(saved)
+        store.setActive(account.platform, id)
+        return saved
+    }
+
     suspend fun saveQuark(raw: String): LoginOutcome {
         val cookie = raw.trim()
         if (!QuarkConstants.isValidCookie(cookie)) return LoginOutcome(false, "Cookie 格式不完整（需含有效登录字段）")
         val nickname = quarkApi.fetchNickname(cookie) ?: "夸克用户"
-        store.set(DriveAccount(id = "QUARK", platform = DriveId.QUARK.name, nickname = nickname, cookie = cookie))
+        val saved = saveNew(DriveAccount(id = "QUARK", platform = DriveId.QUARK.name, nickname = nickname, cookie = cookie))
+        // 回写合并后的 cookie 必须落在刚保存的那个账号上
         quarkApi.cookieSink = { merged, _ ->
-            store.account("QUARK")?.let { if (it.cookie != merged) store.set(it.copy(cookie = merged)) }
+            store.account(saved.id)?.let { if (it.cookie != merged) store.set(it.copy(cookie = merged)) }
         }
         return LoginOutcome(true, "夸克登录成功：" + nickname)
     }
@@ -148,7 +230,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val cookie = raw.trim()
         if (!UCConstants.isValidCookie(cookie)) return LoginOutcome(false, "Cookie 格式不完整")
         val nickname = com.yunx.app.data.network.UCApi().fetchNickname(cookie) ?: "UC用户"
-        store.set(DriveAccount(id = "UC", platform = DriveId.UC.name, nickname = nickname, cookie = cookie))
+        saveNew(DriveAccount(id = "UC", platform = DriveId.UC.name, nickname = nickname, cookie = cookie))
         return LoginOutcome(true, "UC 登录成功：" + nickname)
     }
 
@@ -156,7 +238,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val cookie = raw.trim()
         if (!BaiduConstants.isValidCookie(cookie)) return LoginOutcome(false, "Cookie 格式不完整（需含 BDUSS/STOKEN）")
         val nickname = baiduApi.fetchNickname(cookie) ?: "百度用户"
-        store.set(DriveAccount(id = "BAIDU", platform = DriveId.BAIDU.name, nickname = nickname, cookie = cookie))
+        saveNew(DriveAccount(id = "BAIDU", platform = DriveId.BAIDU.name, nickname = nickname, cookie = cookie))
         return LoginOutcome(true, "百度登录成功：" + nickname)
     }
 
@@ -164,7 +246,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val cookie = raw.trim()
         if (!C139Constants.isValidCookie(cookie)) return LoginOutcome(false, "Cookie 格式不完整")
         val nickname = C139Constants.extractAccount(cookie) ?: "139用户"
-        store.set(DriveAccount(
+        saveNew(DriveAccount(
             id = "C139", platform = DriveId.C139.name, nickname = nickname,
             cookie = cookie,
             accessToken = C139Constants.extractAuthorization(cookie).orEmpty()
@@ -177,7 +259,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         if (token.isBlank()) return LoginOutcome(false, "Token 为空")
         val nickname = pan123Api.fetchNickname(token)
         if (nickname == null) return LoginOutcome(false, "Token 无效或已过期（请重新在网页登录后复制 authorToken）")
-        store.set(DriveAccount(id = "PAN123", platform = DriveId.PAN123.name, nickname = nickname, accessToken = token))
+        saveNew(DriveAccount(id = "PAN123", platform = DriveId.PAN123.name, nickname = nickname, accessToken = token))
         return LoginOutcome(true, "123云盘登录成功：" + nickname)
     }
 
@@ -186,7 +268,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val accessToken = access.trim()
         if (accessToken.isBlank()) return LoginOutcome(false, "access_token 为空")
         val exp = XunleiApi().jwtExp(accessToken)
-        store.set(DriveAccount(
+        saveNew(DriveAccount(
             id = "XUNLEI", platform = DriveId.XUNLEI.name, nickname = "迅雷用户",
             accessToken = accessToken, refreshToken = refresh.trim()
         ))
@@ -199,9 +281,9 @@ class DriveLogin(private val store: DriveAccountStore) {
         return LoginOutcome(true, "迅雷登录成功：迅雷用户" + hint)
     }
 
-    /** 迅雷 token 刷新后回写（保留其它字段） */
+    /** 迅雷 token 刷新后回写（保留其它字段；只回写取凭证用的那个账号） */
     fun updateXunleiTokens(access: String, refresh: String) {
-        val cur = store.account("XUNLEI") ?: return
+        val cur = store.active("XUNLEI") ?: return
         store.set(cur.copy(accessToken = access, refreshToken = refresh))
     }
 
@@ -228,7 +310,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val tokens = xunleiApi.exchangeToken(step.sessionId, dev, captchaToken)
         if (tokens == null) return LoginOutcome(false, "换取访问令牌失败，请重试")
         val nickname = step.nickname.ifBlank { "迅雷用户" }
-        store.set(DriveAccount(
+        saveNew(DriveAccount(
             id = "XUNLEI", platform = DriveId.XUNLEI.name, nickname = nickname,
             accessToken = tokens.first, refreshToken = tokens.second,
             deviceId = dev, captchaToken = captchaToken
@@ -245,7 +327,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         }
         val nickname = runCatching { com.yunx.app.data.network.Pan115Api().fetchNickname(cookie) }.getOrNull()
             ?: "115用户"
-        store.set(DriveAccount(id = "PAN115", platform = DriveId.PAN115.name, nickname = nickname, cookie = cookie))
+        saveNew(DriveAccount(id = "PAN115", platform = DriveId.PAN115.name, nickname = nickname, cookie = cookie))
         return LoginOutcome(true, "115网盘登录成功：" + nickname)
     }
 
@@ -257,7 +339,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val token = com.yunx.app.data.network.Pan115Constants.cookieValue(value, "access_token")
             ?: com.yunx.app.data.network.Pan115Constants.cookieValue(value, "token")
             ?: value
-        store.set(DriveAccount(id = "GUANGYA", platform = DriveId.GUANGYA.name, nickname = "光鸭用户", accessToken = token))
+        saveNew(DriveAccount(id = "GUANGYA", platform = DriveId.GUANGYA.name, nickname = "光鸭用户", accessToken = token))
         return LoginOutcome(true, "光鸭云盘已保存凭证")
     }
 
@@ -265,7 +347,7 @@ class DriveLogin(private val store: DriveAccountStore) {
     suspend fun saveLanzou(raw: String): LoginOutcome {
         val cookie = raw.trim()
         if (cookie.isBlank()) return LoginOutcome(false, "请粘贴蓝奏账号 Cookie（可留空，公开分享无需登录）")
-        store.set(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = "蓝奏用户", cookie = cookie))
+        saveNew(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = "蓝奏用户", cookie = cookie))
         return LoginOutcome(true, "蓝奏云已保存凭证")
     }
 
@@ -283,7 +365,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         }
         val info = runCatching { api.fetchAccountInfo(tokens.accessToken, device) }.getOrNull()
         val nickname = info?.nickname?.takeIf { it.isNotBlank() } ?: account.trim()
-        store.set(
+        saveNew(
             DriveAccount(
                 id = "GUANGYA", platform = DriveId.GUANGYA.name, nickname = nickname,
                 accessToken = tokens.accessToken, refreshToken = tokens.refreshToken, deviceId = deviceId,
@@ -298,7 +380,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val cookie = runCatching { com.yunx.app.data.network.LanzouApi().login(account.trim(), password) }.getOrElse {
             return LoginOutcome(false, "蓝奏登录失败：" + (it.message ?: "账号或密码不正确"))
         }
-        store.set(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = account.trim(), cookie = cookie))
+        saveNew(DriveAccount(id = "LANZOU", platform = DriveId.LANZOU.name, nickname = account.trim(), cookie = cookie))
         return LoginOutcome(true, "蓝奏云登录成功：" + account.trim())
     }
 
@@ -309,7 +391,7 @@ class DriveLogin(private val store: DriveAccountStore) {
         val entity = runCatching { repo.login(account.trim(), password) }.getOrElse {
             return LoginOutcome(false, "优享蓝奏登录失败：" + (it.message ?: "账号或密码不正确"))
         }
-        store.set(
+        saveNew(
             DriveAccount(
                 id = "ILANZOU", platform = DriveId.ILANZOU.name,
                 nickname = entity.nickname.takeIf { it.isNotBlank() } ?: account.trim(),

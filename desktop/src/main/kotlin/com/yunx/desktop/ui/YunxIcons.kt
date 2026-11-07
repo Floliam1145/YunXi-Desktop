@@ -6,12 +6,19 @@
 package com.yunx.desktop.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 
-private fun materialIcon(name: String, pathData: String): ImageVector =
+private fun materialIcon(
+    name: String,
+    pathData: String,
+    // 含内外两条子路径的图标（放大镜这类）必须用 EvenOdd，否则内圈被非零填充糊成实心
+    fillType: PathFillType = PathFillType.NonZero,
+): ImageVector =
     ImageVector.Builder(
         name = name,
         defaultWidth = 24.dp,
@@ -21,15 +28,31 @@ private fun materialIcon(name: String, pathData: String): ImageVector =
     ).addPath(
         pathData = PathParser().parsePathString(pathData).toNodes(),
         fill = SolidColor(Color.White),
+        pathFillType = fillType,
+    ).build()
+
+/** 描边式图标：放大镜这类「圆环 + 手柄」用描边比双轮廓填充更稳，不会出现缺口或糊成实心 */
+private fun strokedIcon(name: String, pathData: String, width: Float = 2f): ImageVector =
+    ImageVector.Builder(
+        name = name,
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f,
+    ).addPath(
+        pathData = PathParser().parsePathString(pathData).toNodes(),
+        stroke = SolidColor(Color.White),
+        strokeLineWidth = width,
+        strokeLineCap = StrokeCap.Round,
     ).build()
 
 object YunxIcons {
-    /** 搜索：放大镜 */
+    /** 搜索：放大镜（描边：半径 6.5 的圆环 + 45° 手柄） */
     val Search: ImageVector by lazy {
-        materialIcon(
+        strokedIcon(
             "YunxSearch",
-            "M15.5 14h-.79l-.28-.27A6.47 6.47 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5z" +
-                "m-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"
+            "M3.5 10a6.5 6.5 0 1 1 13 0 6.5 6.5 0 0 1-13 0z" +
+                "M14.6 14.6L20 20",
         )
     }
 

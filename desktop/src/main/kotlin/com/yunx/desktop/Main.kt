@@ -256,7 +256,9 @@ fun AppRoot(
     // 启动后静默检查更新：只在发现更新的正式版本、且用户没忽略过该版本时才打扰（移植自上游更新检测）
     var updateInfo by remember { mutableStateOf<com.yunx.desktop.app.ReleaseInfo?>(null) }
     LaunchedEffect(Unit) {
-        val r = withContext(Dispatchers.IO) { com.yunx.desktop.app.UpdateChecker.fetchLatest() }
+        val r = withContext(Dispatchers.IO) {
+            com.yunx.desktop.app.UpdateChecker.fetchLatest(includePrerelease = services.settings.acceptPrerelease)
+        }
         if (r is com.yunx.desktop.app.UpdateResult.Success &&
             com.yunx.desktop.app.UpdateChecker.compareVersions(r.release.tagName, com.yunx.desktop.ui.APP_VERSION) > 0 &&
             r.release.tagName != services.settings.skippedVersion
@@ -269,6 +271,7 @@ fun AppRoot(
             onOpen = { url -> runCatching { java.awt.Desktop.getDesktop().browse(java.net.URI(url)) } },
             onSkip = { tag -> services.settings.skippedVersion = tag; updateInfo = null },
             onDismiss = { updateInfo = null },
+            mirrorPrefix = services.settings.githubMirror,
         )
     }
     val snackbar = remember { SnackbarHostState() }

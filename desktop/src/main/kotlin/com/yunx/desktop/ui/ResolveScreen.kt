@@ -278,6 +278,7 @@ fun ResolveScreen(services: AppServices, snackbar: SnackbarHostState, scope: Cor
                             FileRow(
                                 file = f,
                                 loading = r.downloading,
+                                showThumbnails = services.settings.listThumbnails,
                                 onClick = {
                                     if (f.isdir) r.openFolder(f)
                                     else scope.launch {
@@ -550,7 +551,12 @@ private fun relativeTime(time: Long): String {
 }
 
 @Composable
-private fun FileRow(file: com.yunx.app.data.network.model.ShareFile, loading: Boolean, onClick: () -> Unit) {
+private fun FileRow(
+    file: com.yunx.app.data.network.model.ShareFile,
+    loading: Boolean,
+    showThumbnails: Boolean,
+    onClick: () -> Unit,
+) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     Row(
@@ -561,7 +567,7 @@ private fun FileRow(file: com.yunx.app.data.network.model.ShareFile, loading: Bo
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        FileLeadingIcon(file.thumbnail, file.isdir)
+        FileLeadingIcon(if (showThumbnails) file.thumbnail else null, file.isdir)
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(file.fname, maxLines = 1)

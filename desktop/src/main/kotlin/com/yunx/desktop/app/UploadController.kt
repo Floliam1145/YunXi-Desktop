@@ -97,7 +97,7 @@ class UploadController(private val login: DriveLogin) {
                     )
                 }
                 DriveId.ILANZOU -> {
-                    val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+                    val acc = login.active("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
                     com.yunx.app.data.network.ILanzouApi().upload(
                         io = io,
                         file = source,
@@ -120,11 +120,11 @@ class UploadController(private val login: DriveLogin) {
     }
 
     private fun credential(drive: DriveId): String = when (drive) {
-        DriveId.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
-        DriveId.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
-        DriveId.BAIDU -> login.account("BAIDU")?.cookie.orEmpty()
-        DriveId.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
-        DriveId.ILANZOU -> login.account("ILANZOU")?.accessToken.orEmpty()
+        DriveId.PAN115 -> login.active("PAN115")?.cookie.orEmpty()
+        DriveId.GUANGYA -> login.active("GUANGYA")?.accessToken.orEmpty()
+        DriveId.BAIDU -> login.active("BAIDU")?.cookie.orEmpty()
+        DriveId.LANZOU -> login.active("LANZOU")?.cookie.orEmpty()
+        DriveId.ILANZOU -> login.active("ILANZOU")?.accessToken.orEmpty()
         else -> ""
     }
 

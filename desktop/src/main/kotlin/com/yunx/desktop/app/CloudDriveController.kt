@@ -73,7 +73,7 @@ class CloudDriveController(
     init {
         // 迅雷 pan 请求 401 时用 refresh_token 自动续期并回写
         xunleiApi.refreshTokenProvider = { deviceId ->
-            val acc = login.account("XUNLEI")
+            val acc = login.active("XUNLEI")
             if (acc == null || acc.refreshToken.isBlank()) {
                 null
             } else {
@@ -89,7 +89,7 @@ class CloudDriveController(
 
     /** 已登录的可浏览平台 */
     fun loggedPlatforms(): List<DriveId> =
-        DriveId.entries.filter { login.account(it.name)?.isLoggedIn() == true }
+        DriveId.entries.filter { login.active(it.name)?.isLoggedIn() == true }
 
     /** 选择平台并加载根目录 */
     fun selectPlatform(id: DriveId) {
@@ -223,20 +223,20 @@ class CloudDriveController(
         if (p == DriveId.BAIDU) file.fidToken else file.fid
 
     private fun credentialFor(p: DriveId): String = when (p) {
-        DriveId.QUARK -> login.account("QUARK")?.cookie.orEmpty()
-        DriveId.UC -> login.account("UC")?.cookie.orEmpty()
-        DriveId.BAIDU -> login.account("BAIDU")?.cookie.orEmpty()
-        DriveId.C139 -> login.account("C139")?.cookie.orEmpty()
-        DriveId.PAN123 -> login.account("PAN123")?.accessToken.orEmpty()
-        DriveId.XUNLEI -> login.account("XUNLEI")?.accessToken.orEmpty()
-        DriveId.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
-        DriveId.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
-        DriveId.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
-        DriveId.ILANZOU -> login.account("ILANZOU")?.accessToken.orEmpty()
+        DriveId.QUARK -> login.active("QUARK")?.cookie.orEmpty()
+        DriveId.UC -> login.active("UC")?.cookie.orEmpty()
+        DriveId.BAIDU -> login.active("BAIDU")?.cookie.orEmpty()
+        DriveId.C139 -> login.active("C139")?.cookie.orEmpty()
+        DriveId.PAN123 -> login.active("PAN123")?.accessToken.orEmpty()
+        DriveId.XUNLEI -> login.active("XUNLEI")?.accessToken.orEmpty()
+        DriveId.PAN115 -> login.active("PAN115")?.cookie.orEmpty()
+        DriveId.GUANGYA -> login.active("GUANGYA")?.accessToken.orEmpty()
+        DriveId.LANZOU -> login.active("LANZOU")?.cookie.orEmpty()
+        DriveId.ILANZOU -> login.active("ILANZOU")?.accessToken.orEmpty()
     }
 
     private fun xunleiCreds(): Triple<String, String, String>? {
-        val acc = login.account("XUNLEI") ?: return null
+        val acc = login.active("XUNLEI") ?: return null
         if (acc.accessToken.isBlank()) return null
         val deviceId = XunleiDeviceFingerprint.deviceId()
         return Triple(acc.accessToken, deviceId, acc.captchaToken)
@@ -277,7 +277,7 @@ class CloudDriveController(
         }
         // 优享蓝奏：appToken + uuid
         DriveId.ILANZOU -> {
-            val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+            val acc = login.active("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
             com.yunx.app.data.network.ILanzouApi().listFiles(
                 appToken = acc.accessToken,
                 uuid = acc.deviceId,
@@ -370,7 +370,7 @@ class CloudDriveController(
         }
         // 优享蓝奏：CDN 直链只看 UA/Referer/Origin
         DriveId.ILANZOU -> {
-            val acc = login.account("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
+            val acc = login.active("ILANZOU") ?: throw IllegalStateException("请先登录优享蓝奏")
             val userId = com.yunx.app.data.repository.ILanzouAccountRepository().getAccount()?.userId.orEmpty()
             val link = com.yunx.app.data.network.ILanzouApi()
                 .getDownloadLink(acc.accessToken, acc.deviceId, file.fid, userId)

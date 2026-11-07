@@ -328,15 +328,15 @@ class ResolveController(
     }
 
     private fun credentialOrEmpty(p: SharePlatform): String = when (p) {
-        SharePlatform.QUARK -> login.account("QUARK")?.cookie.orEmpty()
-        SharePlatform.UC -> login.account("UC")?.cookie.orEmpty()
-        SharePlatform.BAIDU -> login.account("BAIDU")?.cookie.orEmpty()
-        SharePlatform.C139 -> login.account("C139")?.cookie.orEmpty()
-        SharePlatform.PAN123 -> login.account("PAN123")?.accessToken.orEmpty()
-        SharePlatform.XUNLEI -> login.account("XUNLEI")?.accessToken.orEmpty()
-        SharePlatform.PAN115 -> login.account("PAN115")?.cookie.orEmpty()
-        SharePlatform.GUANGYA -> login.account("GUANGYA")?.accessToken.orEmpty()
-        SharePlatform.LANZOU -> login.account("LANZOU")?.cookie.orEmpty()
+        SharePlatform.QUARK -> login.active("QUARK")?.cookie.orEmpty()
+        SharePlatform.UC -> login.active("UC")?.cookie.orEmpty()
+        SharePlatform.BAIDU -> login.active("BAIDU")?.cookie.orEmpty()
+        SharePlatform.C139 -> login.active("C139")?.cookie.orEmpty()
+        SharePlatform.PAN123 -> login.active("PAN123")?.accessToken.orEmpty()
+        SharePlatform.XUNLEI -> login.active("XUNLEI")?.accessToken.orEmpty()
+        SharePlatform.PAN115 -> login.active("PAN115")?.cookie.orEmpty()
+        SharePlatform.GUANGYA -> login.active("GUANGYA")?.accessToken.orEmpty()
+        SharePlatform.LANZOU -> login.active("LANZOU")?.cookie.orEmpty()
         else -> ""
     }
 
@@ -349,7 +349,7 @@ class ResolveController(
             SharePlatform.C139 -> C139ResolveRepository(com.yunx.app.data.network.C139Api())
             SharePlatform.PAN123 -> Pan123ResolveRepository(
                 com.yunx.app.data.network.Pan123Api(),
-                { login.account("PAN123")?.accessToken },
+                { login.active("PAN123")?.accessToken },
             )
             SharePlatform.XUNLEI -> xunleiRepo()
             SharePlatform.PAN115 -> com.yunx.app.data.repository.Pan115ResolveRepository(
@@ -360,7 +360,7 @@ class ResolveController(
             )
             SharePlatform.GUANGYA -> com.yunx.app.data.repository.GuangYaResolveRepository(
                 com.yunx.app.data.network.GuangYaApi(),
-                { login.account("GUANGYA")?.accessToken?.takeIf { it.isNotBlank() } },
+                { login.active("GUANGYA")?.accessToken?.takeIf { it.isNotBlank() } },
             )
             SharePlatform.ILANZOU -> com.yunx.app.data.repository.ILanzouResolveRepository(
                 com.yunx.app.data.network.ILanzouApi(),
@@ -376,11 +376,11 @@ class ResolveController(
         val api = com.yunx.app.data.network.XunleiApi()
         return XunleiResolveRepository(
             api = api,
-            accountProvider = { login.account("XUNLEI")?.accessToken?.takeIf { it.isNotBlank() } },
+            accountProvider = { login.active("XUNLEI")?.accessToken?.takeIf { it.isNotBlank() } },
             deviceIdProvider = { com.yunx.app.data.network.XunleiDeviceFingerprint.deviceId() },
-            captchaProvider = { login.account("XUNLEI")?.captchaToken.orEmpty() },
+            captchaProvider = { login.active("XUNLEI")?.captchaToken.orEmpty() },
             refreshProvider = {
-                val acc = login.account("XUNLEI") ?: return@XunleiResolveRepository null
+                val acc = login.active("XUNLEI") ?: return@XunleiResolveRepository null
                 if (acc.refreshToken.isBlank()) return@XunleiResolveRepository null
                 val pair = api.refreshToken(acc.refreshToken, com.yunx.app.data.network.XunleiDeviceFingerprint.deviceId())
                 if (pair != null) login.updateXunleiTokens(pair.first, pair.second)

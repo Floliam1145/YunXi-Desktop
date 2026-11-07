@@ -1,14 +1,16 @@
 /*
  * YunX Desktop - AGPL-3.0.
- * 设置页：按上游 YunX（Android）的样式组织 —— 分区标题（SectionLabel）+ 条目行（SettingsRow），
- * 需要多项选择或精细调节的项进二级菜单（对话框）。桌面版保留自己的项目：
- * 下载（线程数/保存目录/并发/重试/限速）、主题与外观、任务与数据、关于与更新。
+ * 设置页两级结构：一级只列 6 个入口（下载/网络/外观/数据与日志/通用/关于与更新），
+ * 点进去才看到该分区的明细（分区标题 SectionLabel + 条目行 SettingsRow，原有内容与顺序不变）；
+ * 需要多项选择或精细调节的项仍进对话框二级菜单。
  */
 package com.yunx.desktop.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.yunx.app.data.network.HttpClients
 import com.yunx.desktop.AppServices
 import com.yunx.desktop.app.ReleaseInfo
 import com.yunx.desktop.app.UpdateChecker
@@ -67,6 +70,7 @@ import com.yunx.desktop.app.UpdateResult
 import java.awt.Desktop
 import java.io.File
 import javax.swing.JFileChooser
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -74,254 +78,574 @@ import kotlinx.coroutines.withContext
 @Composable
 fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbout: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
-    val tasks by services.taskDao.observeAll().collectAsState(initial = emptyList())
+    var section by remember { mutableStateOf<SettingsSection?>(null) }   // null = 一级页
+
+    SettingsColumn {
+        val current = section
+        if (current == null) {
+            SettingsSection.entries.forEach { item ->
+                SettingsEntry(item.title, item.summary) { section = item }
+                Spacer(Modifier.height(10.dp))
+            }
+        } else {
+            TextButton(onClick = { section = null }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                Text("‹ 设置")
+            }
+            when (current) {
+                SettingsSection.Download -> DownloadSection(services)
+                SettingsSection.Network -> NetworkSection(services, snackbar, scope)
+                SettingsSection.Appearance -> AppearanceSection(services)
+                SettingsSection.DataLog -> DataLogSection(services, snackbar, scope)
+                SettingsSection.General -> GeneralSection(services, snackbar, scope)
+                SettingsSection.About -> AboutSection(services, snackbar, scope, onOpenAbout)
+            }
+        }
+    }
+}
+
+/** 一级页的 6 个入口（顺序即显示顺序） */
+private enum class SettingsSection(val title: String, val summary: String) {
+    Download("下载", "线程数 · 保存目录 · 并发与限速"),
+    Network("网络", "免转存 · 网络代理 · GitHub 镜像"),
+    Appearance("外观", "主题 · 列表缩略图"),
+    DataLog("数据与日志", "任务与目录 · 诊断日志"),
+    General("通用", "托盘 · 剪贴板 · GitHub Token"),
+    About("关于与更新", "版本 · 更新检查 · 支持与反馈"),
+}
+
+/** 一级页的一个入口行：标题 + 摘要 + › */
+@Composable
+private fun SettingsEntry(title: String, summary: String, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Card(
+        Modifier.fillMaxWidth(),
+        shape = YunxTokens.CardShape,
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+    ) {
+        Row(
+            // indication = null：去掉整块 hover 亮层，改为淡背景（与项目其它列表行一致）
+            Modifier.fillMaxWidth()
+                .then(if (hovered) Modifier.background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f)) else Modifier)
+                .clickable(interactionSource = interaction, indication = null) { onClick() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.bodyLarge)
+                Text(summary, style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+            }
+            Spacer(Modifier.width(10.dp))
+            Text("›", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+// ---------------- 二级页：下载 ----------------
+@Composable
+private fun DownloadSection(services: AppServices) {
     var maxConc by remember { mutableIntStateOf(services.settings.maxConcurrent) }
     var retry by remember { mutableIntStateOf(services.settings.retryCount) }
     var speedMb by remember { mutableIntStateOf((services.settings.speedLimitBytes / 1024 / 1024).toInt()) }
-    var themeMenu by remember { mutableStateOf(false) }     // 二级菜单：主题
     var threadsMenu by remember { mutableStateOf(false) }   // 二级菜单：各网盘线程数
-    var checking by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<ReleaseInfo?>(null) }
+
+    SectionLabel("下载")
+    SettingsGroup {
+        SettingsRow("下载线程数", subtitle = "每个网盘可分别调节，新建任务时生效") {
+            Text(threadsSummary(services), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(onClick = { threadsMenu = true }) { Text("调节…") }
+        }
+        SettingsRow(
+            "下载保存目录",
+            subtitle = if (services.settings.downloadDir == null) "默认：系统「下载」文件夹（跟随系统设置）"
+                       else "已自定义",
+        ) {
+            Text(services.effectiveDownloadDir().absolutePath, style = MaterialTheme.typography.bodySmall,
+                maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(onClick = {
+                val chooser = JFileChooser().apply {
+                    fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+                    dialogTitle = "选择下载目录"
+                    currentDirectory = services.effectiveDownloadDir()
+                }
+                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                    services.settings.downloadDir = chooser.selectedFile.absolutePath
+                }
+            }) { Text("选择…") }
+            Spacer(Modifier.width(6.dp))
+            OutlinedButton(onClick = { services.settings.downloadDir = null }) { Text("默认") }
+        }
+        SliderRow("最大同时下载任务数", maxConc, 1, 10) { v -> maxConc = v; services.settings.maxConcurrent = v }
+        SliderRow("失败自动重试次数", retry, 0, 10) { v -> retry = v; services.settings.retryCount = v }
+        SliderRow("下载速度限制（MB/s，0=不限）", speedMb, 0, 100) { v ->
+            speedMb = v
+            services.settings.speedLimitBytes = v * 1024L * 1024L
+        }
+    }
+
+    if (threadsMenu) ThreadsDialog(services) { threadsMenu = false }
+}
+
+// ---------------- 二级页：网络 ----------------
+@Composable
+private fun NetworkSection(services: AppServices, snackbar: SnackbarHostState, scope: CoroutineScope) {
+    var proxyMenu by remember { mutableStateOf(false) }     // 二级菜单：网络代理
+    var mirrorText by remember { mutableStateOf(services.settings.githubMirror) }
+
+    SectionLabel("下载与网络")
+    SettingsRow(
+        title = "网络代理",
+        subtitle = "HTTP 代理，例如 127.0.0.1:7890；对所有解析与下载请求生效",
+    ) {
+        TextButton(onClick = { proxyMenu = true }) { Text("设置…") }
+    }
+    SettingsRow(
+        title = "GitHub 下载镜像",
+        subtitle = "留空使用内置镜像；可填以 https:// 开头的前缀，用于更新包与 Release 附件下载",
+    ) {
+        OutlinedTextField(
+            value = mirrorText, onValueChange = { mirrorText = it },
+            modifier = Modifier.weight(1f), singleLine = true,
+            placeholder = { Text(UpdateChecker.MIRROR_PREFIX) },
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = {
+            services.settings.githubMirror = mirrorText.trim()
+            scope.launch { snackbar.showSnackbar("已保存") }
+        }) { Text("保存") }
+    }
+    SettingsRow(
+        title = "免转存下载",
+        subtitle = "直接从分享取直链，不把文件转存进你的网盘（夸克支持）；关掉则走传统转存方式",
+    ) {
+        var tf by remember { mutableStateOf(services.settings.transferFreeDownload) }
+        Switch(checked = tf, onCheckedChange = {
+            tf = it
+            services.settings.transferFreeDownload = it
+        })
+    }
+
+    if (proxyMenu) ProxySettingsDialog(services) { proxyMenu = false }
+}
+
+// ---------------- 二级页：外观 ----------------
+@Composable
+private fun AppearanceSection(services: AppServices) {
+    var themeMenu by remember { mutableStateOf(false) }     // 二级菜单：主题
+
+    SectionLabel("主题与外观")
+    SettingsGroup {
+        val dark = darkMode(services)
+        val accent = services.settings.accentArgb?.let { v -> Color(v.toLong()) } ?: defaultPrimary(dark)
+        val bg = services.settings.baseArgb?.let { v -> Color(v.toLong()) } ?: defaultBackground(dark)
+        SettingsRow(
+            "主题",
+            subtitle = when (services.settings.theme) { "light" -> "浅色"; "dark" -> "深色"; else -> "跟随系统" },
+        ) {
+            Box(Modifier.size(18.dp).clip(CircleShape).background(accent))
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.size(18.dp).clip(CircleShape).background(bg)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
+            Spacer(Modifier.width(10.dp))
+            OutlinedButton(onClick = { themeMenu = true }) { Text("设置主题…") }
+        }
+        var thumbs by remember { mutableStateOf(services.settings.listThumbnails) }
+        SettingsRow(
+            title = "列表缩略图",
+            subtitle = "网盘与分享列表按需加载文件缩略图；关闭可省流量与内存",
+        ) {
+            Switch(checked = thumbs, onCheckedChange = {
+                thumbs = it
+                services.settings.listThumbnails = it
+            })
+        }
+    }
+
+    if (themeMenu) {
+        ThemeSettingsDialog(
+            mode = services.settings.theme,
+            onMode = { services.settings.setTheme(it) },
+            accent = services.settings.accentArgb?.let { v -> Color(v.toLong()) },
+            base = services.settings.baseArgb?.let { v -> Color(v.toLong()) },
+            dark = darkMode(services),
+            onAccent = { services.settings.setAccent(it?.toArgb()) },
+            onBase = { services.settings.setBaseColor(it?.toArgb()) },
+            onClose = { themeMenu = false },
+        )
+    }
+}
+
+// ---------------- 二级页：数据与日志 ----------------
+@Composable
+private fun DataLogSection(services: AppServices, snackbar: SnackbarHostState, scope: CoroutineScope) {
+    val tasks by services.taskDao.observeAll().collectAsState(initial = emptyList())
+    var diagOn by remember { mutableStateOf(com.yunx.app.util.DiagnosticLog.isEnabled()) }
 
     fun openDir(dir: File) {
         runCatching { dir.mkdirs(); Desktop.getDesktop().open(dir) }
             .onFailure { scope.launch { snackbar.showSnackbar("无法打开目录：" + dir.absolutePath) } }
     }
 
+    SectionLabel("任务与数据")
+    SettingsGroup {
+        val done = tasks.count { it.status == 3 }
+        SettingsRow("已完成任务", subtitle = "$done 个") {
+            OutlinedButton(
+                enabled = done > 0,
+                onClick = {
+                    scope.launch {
+                        tasks.filter { it.status == 3 }.forEach { services.downloadManager.remove(it.id, deleteLocal = false) }
+                        snackbar.showSnackbar("已清除 $done 个已完成任务")
+                    }
+                },
+            ) { Text("清除已完成") }
+        }
+        SettingsRow("数据目录", subtitle = AppServices.dataDir().absolutePath) {
+            OutlinedButton(onClick = { openDir(AppServices.dataDir()) }) { Text("打开") }
+        }
+        SettingsRow("下载目录", subtitle = services.effectiveDownloadDir().absolutePath) {
+            OutlinedButton(onClick = { openDir(services.effectiveDownloadDir()) }) { Text("打开") }
+        }
+    }
+
+    SectionLabel("诊断日志")
+    SettingsRow(
+        title = "记录诊断日志",
+        subtitle = "排查解析/下载失败用；开启后写入数据目录的 logs 子目录，含请求摘要（不含 Cookie 明文）",
+    ) {
+        Switch(checked = diagOn, onCheckedChange = {
+            diagOn = it
+            com.yunx.app.util.DiagnosticLog.setEnabled(it)
+        })
+    }
+    SettingsRow(title = "导出诊断日志", subtitle = "打包成 zip 便于发给开发者") {
+        val has = remember(diagOn) { com.yunx.app.util.DiagnosticLog.hasLogs() }
+        Button(
+            enabled = has,
+            onClick = {
+                scope.launch {
+                    val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.yunx.app.util.DiagnosticLog.exportZip()
+                    }
+                    if (zip != null) {
+                        runCatching { java.awt.Desktop.getDesktop().open(zip.parentFile) }
+                        snackbar.showSnackbar("已导出：" + zip!!.absolutePath)
+                    } else {
+                        snackbar.showSnackbar("还没有日志可导出（先在旁边打开开关并复现一次问题）")
+                    }
+                }
+            },
+        ) { Text("导出 zip") }
+        Spacer(Modifier.width(6.dp))
+        TextButton(onClick = {
+            runCatching { java.awt.Desktop.getDesktop().open(com.yunx.app.util.DiagnosticLog.dirOf()) }
+        }) { Text("打开目录") }
+    }
+
+    var exportDialog by remember { mutableStateOf(false) }
+    var importDialog by remember { mutableStateOf(false) }
+
+    SectionLabel("认证备份")
+    SettingsRow(
+        title = "导出认证信息",
+        subtitle = "把已登录的网盘与视频平台 Cookie 打包成加密文件，用于换机或备份",
+    ) {
+        TextButton(enabled = !exportDialog && !importDialog, onClick = { exportDialog = true }) { Text("导出…") }
+    }
+    SettingsRow(
+        title = "导入认证信息",
+        subtitle = "从备份文件恢复账号；导入后需要重启应用才会全部生效",
+    ) {
+        TextButton(enabled = !exportDialog && !importDialog, onClick = { importDialog = true }) { Text("导入…") }
+    }
+
+    if (exportDialog) AuthExportDialog(services, snackbar, scope) { exportDialog = false }
+    if (importDialog) AuthImportDialog(services, snackbar, scope) { importDialog = false }
+}
+
+/** 导出认证信息对话框：两次口令一致且达到服务要求的最短长度才可导出 */
+@Composable
+private fun AuthExportDialog(
+    services: AppServices,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    onClose: () -> Unit,
+) {
+    var pwd by remember { mutableStateOf("") }      // 明文口令只留在对话框局部状态，不落设置、不进日志
+    var pwd2 by remember { mutableStateOf("") }
+    var onlyLoggedIn by remember { mutableStateOf(true) }
+    var busy by remember { mutableStateOf(false) }
+    val tooShort = pwd.isNotEmpty() && pwd.length < AUTH_MIN_PASSWORD
+    val mismatch = pwd2.isNotEmpty() && pwd2 != pwd
+    val canExport = !busy && pwd.length >= AUTH_MIN_PASSWORD && pwd == pwd2
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text("导出认证信息") },
+        text = {
+            Column(Modifier.width(460.dp)) {
+                OutlinedTextField(
+                    value = pwd, onValueChange = { pwd = it }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("口令（至少 $AUTH_MIN_PASSWORD 位）") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pwd2, onValueChange = { pwd2 = it }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("确认口令") },
+                    isError = mismatch,
+                    supportingText = {
+                        if (tooShort) Text("口令至少 $AUTH_MIN_PASSWORD 位")
+                        else if (mismatch) Text("两次输入的口令不一致")
+                    },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = onlyLoggedIn, enabled = !busy, onCheckedChange = { onlyLoggedIn = it })
+                    Spacer(Modifier.width(8.dp))
+                    Text("仅导出已登录的网盘", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(
+                    "文件导出到数据目录：" + AppServices.dataDir().absolutePath +
+                        "；口令遗失后无法解密，请自行保管",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = canExport, onClick = {
+                busy = true
+                scope.launch {
+                    val file = withContext(Dispatchers.IO) {
+                        runCatching { services.authBackup.export(pwd, onlyLoggedIn) }.getOrNull()
+                    }
+                    busy = false
+                    if (file != null) {
+                        runCatching { Desktop.getDesktop().open(file.parentFile) }
+                        snackbar.showSnackbar("已导出：" + file.absolutePath)
+                        onClose()
+                    } else {
+                        snackbar.showSnackbar("导出失败")
+                    }
+                }
+            }) { Text(if (busy) "导出中…" else "导出") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text("取消") } },
+    )
+}
+
+/** 导入认证信息对话框：选文件 + 口令；成功后 reloadAccounts() 并提示重启以让视频 Cookie 生效 */
+@Composable
+private fun AuthImportDialog(
+    services: AppServices,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    onClose: () -> Unit,
+) {
+    var pwd by remember { mutableStateOf("") }
+    var picked by remember { mutableStateOf<File?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text("导入认证信息") },
+        text = {
+            Column(Modifier.width(460.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        enabled = !busy,
+                        onClick = {
+                            val chooser = JFileChooser().apply {
+                                dialogTitle = "选择认证备份文件"
+                                currentDirectory = AppServices.dataDir()
+                                fileFilter = javax.swing.filechooser.FileNameExtensionFilter(
+                                    "YunX 认证备份 (*.yunxauth)", "yunxauth",
+                                )
+                            }
+                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) picked = chooser.selectedFile
+                        },
+                    ) { Text("选择文件…") }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        picked?.absolutePath ?: "未选择文件",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pwd, onValueChange = { pwd = it }, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("备份口令") },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "导入会覆盖同名账号（原文件自动备份为 *.bak）；网盘账号立即生效，" +
+                        "视频平台 Cookie 需要重启应用后才生效",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy && picked != null && pwd.isNotBlank(), onClick = {
+                val file = picked
+                if (file != null) {
+                    busy = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { services.authBackup.import(file, pwd) }.getOrElse { e ->
+                                com.yunx.desktop.app.ImportResult(ok = false, message = "导入失败：" + (e.message ?: "未知错误"))
+                            }
+                        }
+                        if (result.ok) {
+                            // 视频 Cookie 侧无法原地刷新，只能重启；网盘账号这里真正重新读盘
+                            withContext(Dispatchers.IO) { services.reloadAccounts() }
+                            busy = false
+                            snackbar.showSnackbar(result.message + "；视频平台 Cookie 需要重启应用后生效")
+                            onClose()
+                        } else {
+                            busy = false
+                            snackbar.showSnackbar(result.message.ifBlank { "导入失败" })
+                        }
+                    }
+                }
+            }) { Text(if (busy) "导入中…" else "导入") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text("取消") } },
+    )
+}
+
+/** AuthBackupService.export 的最短口令长度（服务私有常量，UI 侧对齐一份用于校验） */
+private const val AUTH_MIN_PASSWORD = 8
+
+// ---------------- 二级页：通用（GitHub + 启动与托盘） ----------------
+@Composable
+private fun GeneralSection(services: AppServices, snackbar: SnackbarHostState, scope: CoroutineScope) {
+    var ghToken by remember { mutableStateOf(com.yunx.app.data.network.GitHubTokenStore.getToken().orEmpty()) }
+
+    SectionLabel("GitHub")
+    SettingsRow(
+        title = "GitHub Token",
+        subtitle = "用于浏览 GitHub 仓库 / 下载 Release；不填则用匿名限额（60 次/小时，容易受限流）",
+    ) {
+        OutlinedTextField(
+            value = ghToken, onValueChange = { ghToken = it },
+            modifier = Modifier.weight(1f), singleLine = true,
+            label = { Text("Personal Access Token（可留空）") },
+        )
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = {
+            val ok = com.yunx.app.data.network.GitHubTokenStore.setToken(ghToken.trim().ifBlank { null })
+            scope.launch { snackbar.showSnackbar(if (ok) "已保存 GitHub Token" else "Token 保存失败") }
+        }) { Text("保存") }
+        Spacer(Modifier.width(6.dp))
+        TextButton(onClick = {
+            com.yunx.app.data.network.GitHubTokenStore.setToken(null)
+            ghToken = ""
+            scope.launch { snackbar.showSnackbar("已清除 GitHub Token（回到匿名限额）") }
+        }) { Text("清除") }
+    }
+
+    SectionLabel("启动与托盘")
+    SettingsGroup {
+        var trayOn by remember { mutableStateOf(services.settings.closeToTray) }
+        var clipOn by remember { mutableStateOf(services.settings.clipboardWatch) }
+        SettingsRow("关闭窗口时收进托盘", subtitle = "下载继续在后台进行；双击托盘图标回到窗口，右键菜单可退出") {
+            Switch(checked = trayOn, onCheckedChange = { trayOn = it; services.settings.closeToTray = it })
+        }
+        SettingsRow("剪贴板识别", subtitle = "复制分享链接后，在「解析」页提示一键解析") {
+            Switch(checked = clipOn, onCheckedChange = { clipOn = it; services.settings.clipboardWatch = it })
+        }
+    }
+}
+
+// ---------------- 二级页：关于与更新 ----------------
+@Composable
+private fun AboutSection(
+    services: AppServices,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope,
+    onOpenAbout: () -> Unit,
+) {
+    var pre by remember { mutableStateOf(services.settings.acceptPrerelease) }
+    var checking by remember { mutableStateOf(false) }
+    var update by remember { mutableStateOf<ReleaseInfo?>(null) }
     // 支持开发 / QQ 群两个占位入口：SupportLinks 赋值真实实现后就不再走这个提示
     val notOpen: () -> Unit = { scope.launch { snackbar.showSnackbar("该入口暂未开放") } }
 
-    SettingsColumn {
-        // ---------------- 下载 ----------------
-        SectionLabel("下载")
-        SettingsGroup {
-            SettingsRow("下载线程数", subtitle = "每个网盘可分别调节，新建任务时生效") {
-                Text(threadsSummary(services), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.width(10.dp))
-                OutlinedButton(onClick = { threadsMenu = true }) { Text("调节…") }
-            }
-            SettingsRow(
-                "下载保存目录",
-                subtitle = if (services.settings.downloadDir == null) "默认：系统「下载」文件夹（跟随系统设置）"
-                           else "已自定义",
-            ) {
-                Text(services.effectiveDownloadDir().absolutePath, style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.width(10.dp))
-                OutlinedButton(onClick = {
-                    val chooser = JFileChooser().apply {
-                        fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                        dialogTitle = "选择下载目录"
-                        currentDirectory = services.effectiveDownloadDir()
-                    }
-                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                        services.settings.downloadDir = chooser.selectedFile.absolutePath
-                    }
-                }) { Text("选择…") }
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = { services.settings.downloadDir = null }) { Text("默认") }
-            }
-            SliderRow("最大同时下载任务数", maxConc, 1, 10) { v -> maxConc = v; services.settings.maxConcurrent = v }
-            SliderRow("失败自动重试次数", retry, 0, 10) { v -> retry = v; services.settings.retryCount = v }
-            SliderRow("下载速度限制（MB/s，0=不限）", speedMb, 0, 100) { v ->
-                speedMb = v
-                services.settings.speedLimitBytes = v * 1024L * 1024L
-            }
-        }
-
-        // ---------------- 主题与外观 ----------------
-        SectionLabel("下载与网络")
-        SettingsRow(
-            title = "免转存下载",
-            subtitle = "直接从分享取直链，不把文件转存进你的网盘（夸克支持）；关掉则走传统转存方式",
-        ) {
-            var tf by remember { mutableStateOf(services.settings.transferFreeDownload) }
-            Switch(checked = tf, onCheckedChange = {
-                tf = it
-                services.settings.transferFreeDownload = it
-            })
-        }
-
-        SectionLabel("主题与外观")
-        SettingsGroup {
-            val dark = darkMode(services)
-            val accent = services.settings.accentArgb?.let { v -> Color(v.toLong()) } ?: defaultPrimary(dark)
-            val bg = services.settings.baseArgb?.let { v -> Color(v.toLong()) } ?: defaultBackground(dark)
-            SettingsRow(
-                "主题",
-                subtitle = when (services.settings.theme) { "light" -> "浅色"; "dark" -> "深色"; else -> "跟随系统" },
-            ) {
-                Box(Modifier.size(18.dp).clip(CircleShape).background(accent))
-                Spacer(Modifier.width(6.dp))
-                Box(Modifier.size(18.dp).clip(CircleShape).background(bg)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape))
-                Spacer(Modifier.width(10.dp))
-                OutlinedButton(onClick = { themeMenu = true }) { Text("设置主题…") }
-            }
-        }
-
-        // ---------------- 任务与数据 ----------------
-        SectionLabel("任务与数据")
-        SettingsGroup {
-            val done = tasks.count { it.status == 3 }
-            SettingsRow("已完成任务", subtitle = "$done 个") {
-                OutlinedButton(
-                    enabled = done > 0,
-                    onClick = {
-                        scope.launch {
-                            tasks.filter { it.status == 3 }.forEach { services.downloadManager.remove(it.id, deleteLocal = false) }
-                            snackbar.showSnackbar("已清除 $done 个已完成任务")
-                        }
-                    },
-                ) { Text("清除已完成") }
-            }
-            SettingsRow("数据目录", subtitle = AppServices.dataDir().absolutePath) {
-                OutlinedButton(onClick = { openDir(AppServices.dataDir()) }) { Text("打开") }
-            }
-            SettingsRow("下载目录", subtitle = services.effectiveDownloadDir().absolutePath) {
-                OutlinedButton(onClick = { openDir(services.effectiveDownloadDir()) }) { Text("打开") }
-            }
-        }
-
-        // ---------------- 启动与托盘 ----------------
-        SectionLabel("诊断日志")
-        var diagOn by remember { mutableStateOf(com.yunx.app.util.DiagnosticLog.isEnabled()) }
-        SettingsRow(
-            title = "记录诊断日志",
-            subtitle = "排查解析/下载失败用；开启后写入数据目录的 logs 子目录，含请求摘要（不含 Cookie 明文）",
-        ) {
-            Switch(checked = diagOn, onCheckedChange = {
-                diagOn = it
-                com.yunx.app.util.DiagnosticLog.setEnabled(it)
-            })
-        }
-        SettingsRow(title = "导出诊断日志", subtitle = "打包成 zip 便于发给开发者") {
-            val has = remember(diagOn) { com.yunx.app.util.DiagnosticLog.hasLogs() }
-            Button(
-                enabled = has,
+    SectionLabel("关于与更新")
+    SettingsRow(
+        title = "接受预发布版更新",
+        subtitle = "检查更新时包含 GitHub 的 Pre-release 版本（可能不稳定）",
+    ) {
+        Switch(checked = pre, onCheckedChange = {
+            pre = it
+            services.settings.acceptPrerelease = it
+        })
+    }
+    SettingsRow(title = "关于云析", subtitle = "版本信息、开源许可与免责声明") {
+        TextButton(onClick = onOpenAbout) { Text("查看") }
+    }
+    SettingsGroup {
+        SettingsRow("版本", subtitle = "v" + APP_VERSION + "　（已同步上游 YunX v1.3.1）") {
+            OutlinedButton(
+                enabled = !checking,
                 onClick = {
+                    checking = true
                     scope.launch {
-                        val zip = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            com.yunx.app.util.DiagnosticLog.exportZip()
+                        val result = withContext(Dispatchers.IO) {
+                            UpdateChecker.fetchLatest(includePrerelease = services.settings.acceptPrerelease)
                         }
-                        if (zip != null) {
-                            runCatching { java.awt.Desktop.getDesktop().open(zip.parentFile) }
-                            snackbar.showSnackbar("已导出：" + zip!!.absolutePath)
-                        } else {
-                            snackbar.showSnackbar("还没有日志可导出（先在旁边打开开关并复现一次问题）")
+                        checking = false
+                        when (result) {
+                            is UpdateResult.Success ->
+                                if (UpdateChecker.compareVersions(result.release.tagName, APP_VERSION) > 0) {
+                                    update = result.release
+                                } else {
+                                    snackbar.showSnackbar("已是最新版本（v" + APP_VERSION + "）")
+                                }
+                            is UpdateResult.Failure -> snackbar.showSnackbar("检查更新失败：" + result.reason)
                         }
                     }
                 },
-            ) { Text("导出 zip") }
+            ) { Text(if (checking) "检查中…" else "检查更新") }
             Spacer(Modifier.width(6.dp))
-            TextButton(onClick = {
-                runCatching { java.awt.Desktop.getDesktop().open(com.yunx.app.util.DiagnosticLog.dirOf()) }
-            }) { Text("打开目录") }
+            OutlinedButton(onClick = {
+                runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/Floliam675/YunX-Desktop/releases")) }
+            }) { Text("打开发布页") }
         }
+    }
+    SettingsRow(title = "支持开发", subtitle = "如果你觉得好用，可以请作者喝杯咖啡") {
+        TextButton(onClick = { (SupportLinks.onOpenSupport ?: notOpen)() }) { Text("了解") }
+    }
+    SettingsRow(title = "QQ 交流群", subtitle = "遇到问题或想提建议，欢迎进群") {
+        TextButton(onClick = { (SupportLinks.onOpenQqGroup ?: notOpen)() }) { Text("加群") }
+    }
 
-        SectionLabel("GitHub")
-        var ghToken by remember { mutableStateOf(com.yunx.app.data.network.GitHubTokenStore.getToken().orEmpty()) }
-        SettingsRow(
-            title = "GitHub Token",
-            subtitle = "用于浏览 GitHub 仓库 / 下载 Release；不填则用匿名限额（60 次/小时，容易受限流）",
-        ) {
-            OutlinedTextField(
-                value = ghToken, onValueChange = { ghToken = it },
-                modifier = Modifier.weight(1f), singleLine = true,
-                label = { Text("Personal Access Token（可留空）") },
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = {
-                val ok = com.yunx.app.data.network.GitHubTokenStore.setToken(ghToken.trim().ifBlank { null })
-                scope.launch { snackbar.showSnackbar(if (ok) "已保存 GitHub Token" else "Token 保存失败") }
-            }) { Text("保存") }
-            Spacer(Modifier.width(6.dp))
-            TextButton(onClick = {
-                com.yunx.app.data.network.GitHubTokenStore.setToken(null)
-                ghToken = ""
-                scope.launch { snackbar.showSnackbar("已清除 GitHub Token（回到匿名限额）") }
-            }) { Text("清除") }
-        }
+    Spacer(Modifier.height(14.dp))
+    Text("YunX Desktop（云析桌面版）—— 由 Android 开源应用 YunX（AGPL-3.0，github.com/CYQawa/YunX）移植。",
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-        SectionLabel("启动与托盘")
-        SettingsGroup {
-            var trayOn by remember { mutableStateOf(services.settings.closeToTray) }
-            var clipOn by remember { mutableStateOf(services.settings.clipboardWatch) }
-            SettingsRow("关闭窗口时收进托盘", subtitle = "下载继续在后台进行；双击托盘图标回到窗口，右键菜单可退出") {
-                Switch(checked = trayOn, onCheckedChange = { trayOn = it; services.settings.closeToTray = it })
-            }
-            SettingsRow("剪贴板识别", subtitle = "复制分享链接后，在「解析」页提示一键解析") {
-                Switch(checked = clipOn, onCheckedChange = { clipOn = it; services.settings.clipboardWatch = it })
-            }
-        }
-
-        // ---------------- 关于与更新 ----------------
-        SectionLabel("关于与更新")
-        SettingsRow(title = "关于云析", subtitle = "版本信息、开源许可与免责声明") {
-            TextButton(onClick = onOpenAbout) { Text("查看") }
-        }
-        SettingsGroup {
-            SettingsRow("版本", subtitle = "v" + APP_VERSION + "　（已同步上游 YunX v1.3.1）") {
-                OutlinedButton(
-                    enabled = !checking,
-                    onClick = {
-                        checking = true
-                        scope.launch {
-                            val result = withContext(Dispatchers.IO) { UpdateChecker.fetchLatest() }
-                            checking = false
-                            when (result) {
-                                is UpdateResult.Success ->
-                                    if (UpdateChecker.compareVersions(result.release.tagName, APP_VERSION) > 0) {
-                                        update = result.release
-                                    } else {
-                                        snackbar.showSnackbar("已是最新版本（v" + APP_VERSION + "）")
-                                    }
-                                is UpdateResult.Failure -> snackbar.showSnackbar("检查更新失败：" + result.reason)
-                            }
-                        }
-                    },
-                ) { Text(if (checking) "检查中…" else "检查更新") }
-                Spacer(Modifier.width(6.dp))
-                OutlinedButton(onClick = {
-                    runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/Floliam675/YunX-Desktop/releases")) }
-                }) { Text("打开发布页") }
-            }
-        }
-        SettingsRow(title = "支持开发", subtitle = "如果你觉得好用，可以请作者喝杯咖啡") {
-            TextButton(onClick = { (SupportLinks.onOpenSupport ?: notOpen)() }) { Text("了解") }
-        }
-        SettingsRow(title = "QQ 交流群", subtitle = "遇到问题或想提建议，欢迎进群") {
-            TextButton(onClick = { (SupportLinks.onOpenQqGroup ?: notOpen)() }) { Text("加群") }
-        }
-
-        Spacer(Modifier.height(14.dp))
-        Text("YunX Desktop（云析桌面版）—— 由 Android 开源应用 YunX（AGPL-3.0，github.com/CYQawa/YunX）移植。",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        // ---------------- 二级菜单 ----------------
-        if (threadsMenu) ThreadsDialog(services) { threadsMenu = false }
-        if (themeMenu) {
-            ThemeSettingsDialog(
-                mode = services.settings.theme,
-                onMode = { services.settings.setTheme(it) },
-                accent = services.settings.accentArgb?.let { v -> Color(v.toLong()) },
-                base = services.settings.baseArgb?.let { v -> Color(v.toLong()) },
-                dark = darkMode(services),
-                onAccent = { services.settings.setAccent(it?.toArgb()) },
-                onBase = { services.settings.setBaseColor(it?.toArgb()) },
-                onClose = { themeMenu = false },
-            )
-        }
-        update?.let { rel ->
-            UpdateAvailableDialog(
-                release = rel,
-                currentVersion = APP_VERSION,
-                onOpen = { url -> runCatching { Desktop.getDesktop().browse(java.net.URI(url)) } },
-                onSkip = { tag -> services.settings.skippedVersion = tag; update = null },
-                onDismiss = { update = null },
-            )
-        }
+    update?.let { rel ->
+        UpdateAvailableDialog(
+            release = rel,
+            currentVersion = APP_VERSION,
+            onOpen = { url -> runCatching { Desktop.getDesktop().browse(java.net.URI(url)) } },
+            onSkip = { tag -> services.settings.skippedVersion = tag; update = null },
+            onDismiss = { update = null },
+            mirrorPrefix = services.settings.githubMirror,
+        )
     }
 }
 
@@ -455,6 +779,56 @@ private fun ThreadsDialog(services: AppServices, onClose: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onClose) { Text("完成") } },
+    )
+}
+
+/**
+ * 二级菜单：网络代理（HTTP）。保存即写回设置并重建客户端，对所有解析与下载请求立即生效。
+ */
+@Composable
+private fun ProxySettingsDialog(services: AppServices, onClose: () -> Unit) {
+    var enabled by remember { mutableStateOf(services.settings.proxyEnabled) }
+    var host by remember { mutableStateOf(services.settings.proxyHost) }
+    var portText by remember { mutableStateOf(services.settings.proxyPort.toString()) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("网络代理") },
+        text = {
+            Column(Modifier.width(420.dp)) {
+                Text("保存后立即对所有请求生效；若连不上请关闭代理",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("启用代理", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = enabled, onCheckedChange = { enabled = it })
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = host, onValueChange = { host = it },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+                    label = { Text("主机") },
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = portText,
+                    onValueChange = { t -> portText = t.filter { it.isDigit() }.take(5) },
+                    modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = enabled,
+                    label = { Text("端口") },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                val port = portText.toIntOrNull()?.coerceIn(1, 65535) ?: services.settings.proxyPort
+                services.settings.proxyEnabled = enabled
+                services.settings.proxyHost = host
+                services.settings.proxyPort = port
+                HttpClients.setProxy(if (enabled && host.isNotBlank()) host.trim() else null, port)
+                onClose()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
     )
 }
 

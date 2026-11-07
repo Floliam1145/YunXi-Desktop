@@ -451,3 +451,29 @@
 
 真机实测：最大化 1536×864 下设置内容居中、无竖排；窄窗 382×791 下与改动前一致；
 版本行显示 v0.5.17；「加群」点击弹出「该入口暂未开放」。
+
+#### 第三十一阶段：设置页二级菜单 + 上游 B 类能力 + 多账号
+
+- **设置页改为二级菜单**：一级只列 6 个入口（下载 / 网络 / 外观 / 数据与日志 / 通用 / 关于与更新），
+  每行带摘要与 `›`；点进去是该分区的明细，顶部有「‹ 设置」返回。8 个原分区的内容逐行搬迁、
+  一项未删（`SettingsSection` 枚举 + 6 个 `XxxSection` 私有组件，各分区局部状态下沉到各自组件内）
+- **列表缩略图开关**：`CloudRow`/`FileRow` 按 `settings.listThumbnails` 决定是否把 `file.thumbnail`
+  交给 `FileLeadingIcon`（该组件此前已接线，本次补的是「开关生效」）
+- **接受预发布版更新**：`UpdateChecker.fetchLatest(includePrerelease)`；开启时改打
+  `/releases?per_page=15` 并取第一个非 draft
+- **GitHub 下载镜像**：`UpdateChecker.mirrorUrl(url, mirrorPrefix)` 支持自定义前缀（归一斜杠），
+  空则回退内置 `MIRROR_PREFIX`；3 处调用点都从 `settings.githubMirror` 取值
+- **网络代理**：`SettingsStore` 新增 `proxyEnabled/proxyHost/proxyPort`，保存即调用
+  `HttpClients.setProxy(...)` 立即重建所有 HTTP 客户端，`AppServices.init` 启动时也按设置注入
+- **导出/导入认证信息**：`core/AuthCrypto.kt`（PBKDF2-SHA256 210000 次 + AES-GCM 128 位 tag，
+  Base64 单行带 `YUNX_AUTH_V2` 魔数，与上游同构）+ `desktop/AuthBackupService.kt`（导出加密备份、
+  导入写回 `accounts.json` 与 `prefs/video_accounts.json`，写前自动 `.bak`）。设置页「数据与日志」
+  下新增两行；导入成功调用 `reloadAccounts()` 重载账号内存副本，并提示视频 Cookie 需重启生效
+- **多账号（第一步：可存可切换，不做轮换）**：`DriveAccountStore` 新增
+  `accountsOf/active/setActive/nextIdFor`，active 持久化到 `accounts_active.json`；
+  `save*` 系列改为「再次登录新增账号而非覆盖」；解析、浏览、上传统一改用 `login.active(platform)`
+  （`UploadController` 的 5 处也一并改，否则会出现「浏览用新号、上传用旧号」）；账号页在
+  `accountsOf(platform).size > 1` 时显示账号切换行（当前标记 + 删除），单账号时外观不变
+
+真机实测：设置一级页 6 个入口、二级页返回正常；代理对话框在 382 宽下不溢出；注入第二个夸克账号后，
+卡片正确显示「已登录：夸父6227(小号)」并在卡片内列出两个账号（当前/删除）。
