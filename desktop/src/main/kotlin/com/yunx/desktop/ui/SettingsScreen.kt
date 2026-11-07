@@ -50,6 +50,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -86,6 +87,7 @@ import com.yunx.app.data.network.HttpClients
 import com.yunx.desktop.AppServices
 import com.yunx.desktop.app.ReleaseInfo
 import com.yunx.desktop.app.GopeedClient
+import com.yunx.desktop.app.GopeedProvisioner
 import com.yunx.desktop.app.UpdateChecker
 import com.yunx.desktop.app.UpdateResult
 import java.awt.Desktop
@@ -152,7 +154,7 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
                             Text("‹ 设置")
                         }
                         when (current) {
-                            SettingsSection.Download -> DownloadSection(services)
+                            SettingsSection.Download -> DownloadSection(services, snackbar)
                             SettingsSection.Network -> NetworkSection(services, snackbar, scope)
                             SettingsSection.Appearance -> AppearanceSection(services)
                             SettingsSection.DataLog -> DataLogSection(services, snackbar, scope)
@@ -219,7 +221,7 @@ private fun SettingsEntry(title: String, summary: String, onClick: (Offset) -> U
 
 // ---------------- 二级页：下载 ----------------
 @Composable
-private fun DownloadSection(services: AppServices) {
+private fun DownloadSection(services: AppServices, snackbar: SnackbarHostState) {
     var maxConc by remember { mutableIntStateOf(services.settings.maxConcurrent) }
     var retry by remember { mutableIntStateOf(services.settings.retryCount) }
     var speedMb by remember { mutableIntStateOf((services.settings.speedLimitBytes / 1024 / 1024).toInt()) }
@@ -277,7 +279,7 @@ private fun DownloadSection(services: AppServices) {
     }
 
     if (threadsMenu) ThreadsDialog(services) { threadsMenu = false }
-    if (engineMenu) DownloadEngineDialog(services) { engineMenu = false }
+    if (engineMenu) DownloadEngineDialog(services, snackbar) { engineMenu = false }
 }
 
 // ---------------- 二级页：网络 ----------------
@@ -1029,7 +1031,7 @@ private fun ProxySettingsDialog(services: AppServices, onClose: () -> Unit) {
  * Gopeed 里开启 API）。保存后只影响「之后新建」的任务，已在下的任务不变。
  */
 @Composable
-private fun DownloadEngineDialog(services: AppServices, onClose: () -> Unit) {
+private fun DownloadEngineDialog(services: AppServices, snackbar: SnackbarHostState, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
     var engine by remember { mutableStateOf(services.settings.downloadEngine) }
     var url by remember { mutableStateOf(services.settings.gopeedUrl) }
@@ -1038,6 +1040,17 @@ private fun DownloadEngineDialog(services: AppServices, onClose: () -> Unit) {
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
     var testOk by remember { mutableStateOf(false) }
+    // Gopeed 引擎（应用内下载/更新/启动）：装配细节见 app/GopeedProvisioner.kt
+    val provisioner = remember {
+        GopeedProvisioner(AppServices.dataDir()) { com.yunx.app.data.network.GitHubTokenStore.getToken() }
+    }
+    var installed by remember { mutableStateOf(provisioner.localVersion()) }
+    var running by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }        // 下载/检查/启动期间禁用按钮，避免并发点击
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var noticeBad by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -1116,6 +1129,130 @@ private fun DownloadEngineDialog(services: AppServices, onClose: () -> Unit) {
                             "未配置 Token，将回退内置引擎（Gopeed 关闭了 API 认证时可留空并直接测试连接）",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    HorizontalDivider()
+                    Spacer(Modifier.height(10.dp))
+
+                    // 结果同时写进对话框和 snackbar：对话框是独立窗口，snackbar 可能被它盖住
+                    fun say(msg: String, bad: Boolean = false) {
+                        notice = msg
+                        noticeBad = bad
+                        scope.launch { snackbar.showSnackbar(msg) }
+                    }
+                    fun refresh() {
+                        installed = provisioner.localVersion()
+                        scope.launch { running = withContext(Dispatchers.IO) { provisioner.isRunning() } }
+                    }
+                    LaunchedEffect(Unit) { refresh() }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("引擎", style = MaterialTheme.typography.bodyLarge)
+                        Spacer(Modifier.weight(1f))
+                        Text(
+                            (if (installed != null) "已安装 v" + installed.orEmpty().trimStart('v', 'V') else "未安装") +
+                                (if (running) " · 运行中" else " · 未运行"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (running) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Button(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                downloading = true
+                                progress = 0f
+                                scope.launch {
+                                    val latest = withContext(Dispatchers.IO) { provisioner.fetchLatest() }
+                                    latest.fold(
+                                        onSuccess = { rel ->
+                                            var lastPaint = 0L
+                                            val done = withContext(Dispatchers.IO) {
+                                                provisioner.download(rel) { p ->
+                                                    val now = System.currentTimeMillis()
+                                                    if (now - lastPaint >= 150) { lastPaint = now; progress = p }
+                                                }
+                                            }
+                                            done.fold(
+                                                onSuccess = { say("Gopeed " + rel.tag + " 已就绪，点「启动引擎」即可") },
+                                                onFailure = { e -> say(e.message ?: "下载失败", bad = true) },
+                                            )
+                                        },
+                                        onFailure = { e -> say(e.message ?: "检查失败", bad = true) },
+                                    )
+                                    downloading = false
+                                    busy = false
+                                    refresh()
+                                }
+                            },
+                        ) {
+                            Text(
+                                when {
+                                    downloading -> "下载中 " + (progress * 100).roundToInt() + "%"
+                                    installed == null -> "下载引擎"
+                                    else -> "更新引擎"
+                                }
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                scope.launch {
+                                    val latest = withContext(Dispatchers.IO) { provisioner.fetchLatest() }
+                                    latest.fold(
+                                        onSuccess = { rel ->
+                                            if (provisioner.needsUpdate(installed, rel.tag))
+                                                say("发现新版本 " + rel.tag + "（本地 " + (installed ?: "未安装") + "）")
+                                            else say("已是最新 " + rel.tag)
+                                        },
+                                        onFailure = { e -> say(e.message ?: "检查更新失败", bad = true) },
+                                    )
+                                    busy = false
+                                }
+                            },
+                        ) { Text("检查更新") }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !busy && installed != null,
+                            onClick = {
+                                provisioner.launch().fold(
+                                    onSuccess = { p ->
+                                        running = true
+                                        say(if (p == null) "Gopeed 已经在运行" else "已启动 Gopeed，稍候用「测试连接」确认")
+                                    },
+                                    onFailure = { e -> say(e.message ?: "启动失败", bad = true); refresh() },
+                                )
+                            },
+                        ) { Text("启动引擎") }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = {
+                            val dir = provisioner.installDir().apply { mkdirs() }
+                            runCatching { Desktop.getDesktop().open(dir) }
+                                .onFailure { say("无法打开目录：" + dir.absolutePath, bad = true) }
+                        }) { Text("打开目录") }
+                    }
+                    if (downloading) {
+                        Spacer(Modifier.height(8.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    notice?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            it, style = MaterialTheme.typography.bodySmall,
+                            color = if (noticeBad) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.primary,
                         )
                     }
                 }

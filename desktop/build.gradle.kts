@@ -11,7 +11,7 @@ kotlin {
 }
 
 // 版本号单一来源：打包配置与代码都从这里取（代码读 /app_version.txt，见 ui/AboutScreen.kt）
-val appVersion = "0.5.26"
+val appVersion = "0.5.27"
 
 val generateVersionResource by tasks.registering {
     val outDir = layout.buildDirectory.dir("generated/version-res")

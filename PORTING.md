@@ -599,3 +599,22 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
 
 实测状态：本机未安装 Gopeed，故仅验证了编译与「未配置 Token 时回退内置引擎」的设计路径；
 提交与 `测试连接` 需安装 Gopeed 并在其设置里开启 API Token 后联调。
+
+#### 第三十八阶段：应用内下载 / 更新 Gopeed 引擎
+
+参考同名第三方实现 `tidain/YunX-Desktop` 的 `GopeedKernelProvisioner` + `GopeedEngine`：
+
+- 新增 `app/GopeedProvisioner.kt`：
+  - **取包**：`GET https://api.github.com/repos/GopeedLab/gopeed/releases/latest`，按 `os.arch` 选
+    `gopeed-web-<tag>-windows-<amd64|arm64>.zip`（不是裸 exe——与参考实现一致）
+  - **下载**：流式到临时文件，进度 200ms 节流；完成后按 asset 的 `digest`（`sha256:…`）校验，
+    长度不是 64 时跳过校验
+  - **解压**：从 zip 里按名找 `gopeed.exe`（任意层级），落到 `<数据目录>/gopeed/gopeed.exe`，
+    版本写入 `version.txt`
+  - **启动**：`ProcessBuilder` 拉起，日志重定向到 `gopeed/gopeed.log`，轮询 `/api/v1/info` 直到就绪
+    （30s 超时）；引擎运行中时拒绝覆盖 exe（Windows 上占用会失败）
+  - **更新判断**：`needsUpdate(local, latestTag)` 复用 `UpdateChecker.compareVersions`
+  - GitHub 403 时提示「未认证每小时仅 60 次，请在设置 → 通用 → GitHub Token 填 Token」
+- 设置页「下载引擎 → Gopeed」里新增引擎状态（已装版本 / 运行中）与「下载引擎 / 检查更新 / 启动引擎」入口
+
+联调：GitHub API 带 Token 可正常查询（未认证时本机 IP 已触发限流，正好验证了提示分支）。
