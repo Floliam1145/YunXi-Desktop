@@ -580,3 +580,22 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
 - 修复后：登录态直接走 HTTP，日志 `13:12:41.374` 短链 302 → `13:12:42.216` iesdouyin 200，
   **约 1–2 秒出结果**，且不再启动无头浏览器（无 headless 事件）
 - 结论：抖音已恢复可用，前提是**在账号页登录抖音**（匿名仍拿不到作品数据，错误信息会直接这么提示）
+
+#### 第三十七阶段：线程数上限 1024、解析文案、Gopeed 外部下载引擎
+
+- **线程数上限 512 → 1024**：`SettingsStore.threadsFor/setThreads` 与线程对话框的滑杆/输入范围同步放开
+  （桌面并发由 `Semaphore(effectiveWorkers)` 控制，没有额外硬上限，设置即生效）
+- **解析页文案**：输入框提示由「粘贴网盘分享链接」改为「粘贴分享链接或视频链接」——它本来就收视频链接
+- **Gopeed 外部下载引擎**（新增 `app/GopeedClient.kt`）：
+  - 设置 → 下载 → 「下载引擎」可选内置 / Gopeed；Gopeed 需填地址（默认 `http://127.0.0.1:9999`）与 API Token，
+    并有「测试连接」（`GET /api/v1/info` 取版本号）
+  - 提交任务：`POST /api/v1/tasks`，body 为
+    `{"req":{"url":…,"extra":{"method":"GET","header":{Referer/User-Agent/Cookie…}}},"opts":{"name":…,"path":…}}`
+    （header 支持已核实 `pkg/protocol/http/model.go` 的 `ReqExtra`，无需走 `/api/v1/resolve`）
+  - **失败自动回退**：未填 Token、Gopeed 未运行、返回 code≠0 或超时时，任务自动交给内置引擎，
+    并记 `gopeed_submit_failed` 诊断日志，任务不会丢
+  - 交给 Gopeed 的任务在本地列表记一条 `STATUS_EXTERNAL = 5`，显示「已交给 Gopeed（由 Gopeed 下载）」，
+    且**不显示「继续」按钮**（否则内置引擎会再下一遍），只可删除
+
+实测状态：本机未安装 Gopeed，故仅验证了编译与「未配置 Token 时回退内置引擎」的设计路径；
+提交与 `测试连接` 需安装 Gopeed 并在其设置里开启 API Token 后联调。

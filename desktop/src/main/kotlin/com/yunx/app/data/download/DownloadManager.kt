@@ -20,6 +20,7 @@ package com.yunx.app.data.download
 
 import android.util.Log
 import com.yunx.app.util.LogRedactor
+import com.yunx.app.util.DiagnosticLog
 import com.yunx.app.data.db.DownloadTaskDao
 import com.yunx.app.data.db.DownloadTaskEntity
 import com.yunx.app.data.security.CredentialCipher
@@ -170,7 +171,12 @@ class DownloadManager(
     /** 锁屏后保持下载开关（开启时获取 WakeLock 维持 Wi-Fi/CPU） */
     private val keepWhenLockedProvider: () -> Boolean = { true },
     /** 通知栏显示下载速度开关（false 时仅显示通知，隐藏速度） */
-    private val showSpeedProvider: () -> Boolean = { true }
+    private val showSpeedProvider: () -> Boolean = { true },
+    /**
+     * 外部下载引擎（Gopeed）钩子：返回 true = 任务已交给外部引擎，内置分片下载不再启动；
+     * 返回 false = 未配置或提交失败，静默回退内置流程（任务不会丢）。
+     */
+    private val externalEngine: (suspend (url: String, fileName: String, headers: Map<String, String>, size: Long) -> Boolean)? = null
 ) {
     private val credentialCipher: CredentialCipher = FileCredentialCipher(java.io.File(System.getProperty("user.home"), ".yunx-credential.key"))
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -291,6 +297,35 @@ class DownloadManager(
         val safeName = fileName.ifBlank {
             url.substringAfterLast('/').substringBefore('?')
                 .ifBlank { "download_${System.currentTimeMillis()}" }
+        }
+        // 外部引擎（Gopeed）优先：提交成功就只留一条展示记录（STATUS_EXTERNAL），不启动内置分片下载；
+        // 未配置/提交失败（含 Gopeed 未运行、Token 错、超时）一律回退内置流程，任务不会丢
+        val engine = externalEngine
+        if (engine != null) {
+            // 外部提交是阻塞 HTTP（最长 10 秒），放到 IO 线程，避免调用方在 UI 线程上等
+            val handedOff = runCatching {
+                withContext(Dispatchers.IO) { engine(url, safeName, headers, size) }
+            }.getOrDefault(false)
+            if (handedOff) {
+                val externalId = dao.insert(
+                    DownloadTaskEntity(
+                        url = url,
+                        fileName = safeName,
+                        totalSize = size,
+                        downloadedSize = 0L,
+                        status = DownloadTaskEntity.STATUS_EXTERNAL,
+                        savePath = "",
+                        requestHeadersJson = encodeHeaders(headers),
+                        platform = platform
+                    )
+                )
+                Log.d(TAG, "enqueue: 已交给 Gopeed id=$externalId fileName=$safeName")
+                return externalId
+            }
+            DiagnosticLog.warn(
+                DiagnosticLog.NETWORK, "gopeed_submit_failed",
+                "未配置或提交失败，已回退内置引擎：${LogRedactor.url(url)}",
+            )
         }
         Log.d(TAG, "enqueue: origin=${LogRedactor.url(url)} fileName=$safeName headers=${headers.keys} size=$size")
         val id = dao.insert(

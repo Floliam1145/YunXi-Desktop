@@ -79,10 +79,13 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.yunx.app.data.network.HttpClients
 import com.yunx.desktop.AppServices
 import com.yunx.desktop.app.ReleaseInfo
+import com.yunx.desktop.app.GopeedClient
 import com.yunx.desktop.app.UpdateChecker
 import com.yunx.desktop.app.UpdateResult
 import java.awt.Desktop
@@ -221,9 +224,23 @@ private fun DownloadSection(services: AppServices) {
     var retry by remember { mutableIntStateOf(services.settings.retryCount) }
     var speedMb by remember { mutableIntStateOf((services.settings.speedLimitBytes / 1024 / 1024).toInt()) }
     var threadsMenu by remember { mutableStateOf(false) }   // 二级菜单：各网盘线程数
+    var engineMenu by remember { mutableStateOf(false) }    // 二级菜单：下载引擎（内置 / Gopeed）
 
     SectionLabel("下载")
     SettingsGroup {
+        SettingsRow(
+            "下载引擎",
+            subtitle = if (services.settings.downloadEngine == "gopeed" && services.settings.gopeedToken.isBlank())
+                "内置：应用内分片下载；Gopeed：交给本机 Gopeed（需先安装并开启 API）｜未配置 Token，将回退内置引擎"
+            else "内置：应用内分片下载；Gopeed：交给本机 Gopeed（需先安装并开启 API）",
+        ) {
+            TextButton(onClick = { engineMenu = true }) { Text("选择…") }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (services.settings.downloadEngine == "gopeed") "Gopeed" else "内置",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary,
+            )
+        }
         SettingsRow("下载线程数", subtitle = "每个网盘可分别调节，新建任务时生效") {
             Text(threadsSummary(services), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary)
@@ -260,6 +277,7 @@ private fun DownloadSection(services: AppServices) {
     }
 
     if (threadsMenu) ThreadsDialog(services) { threadsMenu = false }
+    if (engineMenu) DownloadEngineDialog(services) { engineMenu = false }
 }
 
 // ---------------- 二级页：网络 ----------------
@@ -923,7 +941,7 @@ private fun ThreadsDialog(services: AppServices, onClose: () -> Unit) {
                     var value by remember(key) { mutableIntStateOf(services.settings.threadsFor(key)) }
                     var typing by remember(key) { mutableStateOf(false) }
                     fun commit(v: Int) {
-                        value = v.coerceIn(1, 64)
+                        value = v.coerceIn(1, 1024)
                         services.settings.setThreads(key, value)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -931,20 +949,20 @@ private fun ThreadsDialog(services: AppServices, onClose: () -> Unit) {
                         StepButton("−", enabled = value > 1) { commit(value - 1) }
                         Slider(
                             value = value.toFloat(),
-                            onValueChange = { v -> value = v.roundToInt().coerceIn(1, 64) },  // 拖动只改界面
+                            onValueChange = { v -> value = v.roundToInt().coerceIn(1, 1024) },  // 拖动只改界面
                             onValueChangeFinished = { services.settings.setThreads(key, value) },  // 松手才写
-                            valueRange = 1f..64f,
+                            valueRange = 1f..1024f,
                             steps = 0,
                             modifier = Modifier.weight(1f),
                         )
-                        StepButton("+", enabled = value < 64) { commit(value + 1) }
+                        StepButton("+", enabled = value < 1024) { commit(value + 1) }
                         Text(value.toString(), Modifier.width(28.dp).clickable { typing = true }
                                 .padding(horizontal = 2.dp, vertical = 2.dp),
                             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                     }
                     if (typing) {
                         NumberInputDialog(
-                            title = "$label 线程数", initial = value, min = 1, max = 64,
+                            title = "$label 线程数", initial = value, min = 1, max = 1024,
                             onDismiss = { typing = false },
                             onConfirm = { typing = false; commit(it) },
                         )
@@ -999,6 +1017,115 @@ private fun ProxySettingsDialog(services: AppServices, onClose: () -> Unit) {
                 services.settings.proxyHost = host
                 services.settings.proxyPort = port
                 HttpClients.setProxy(if (enabled && host.isNotBlank()) host.trim() else null, port)
+                onClose()
+            }) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("取消") } },
+    )
+}
+
+/**
+ * 二级菜单：下载引擎。内置 = 应用内分片下载；Gopeed = 新任务交给本机 Gopeed（外部进程，需先安装并在
+ * Gopeed 里开启 API）。保存后只影响「之后新建」的任务，已在下的任务不变。
+ */
+@Composable
+private fun DownloadEngineDialog(services: AppServices, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var engine by remember { mutableStateOf(services.settings.downloadEngine) }
+    var url by remember { mutableStateOf(services.settings.gopeedUrl) }
+    var token by remember { mutableStateOf(services.settings.gopeedToken) }
+    var showToken by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
+    var testOk by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("下载引擎") },
+        text = {
+            Column(Modifier.width(460.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilterChip(
+                        selected = engine == "builtin",
+                        onClick = { engine = "builtin"; testResult = null },
+                        label = { Text("内置引擎") },
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    FilterChip(
+                        selected = engine == "gopeed",
+                        onClick = { engine = "gopeed"; testResult = null },
+                        label = { Text("Gopeed") },
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = if (engine == "gopeed")
+                        "新任务通过 Gopeed 的 REST API 提交给本机 Gopeed（需先安装 Gopeed for Windows 并开启 API）。提交失败会自动回退内置下载。"
+                    else "使用应用内分片下载（支持断点续传、限速、多线程）。",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (engine == "gopeed") {
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = url, onValueChange = { url = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("Gopeed 地址") },
+                        placeholder = { Text("http://127.0.0.1:9999") },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = token, onValueChange = { token = it },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                        label = { Text("API Token") },
+                        visualTransformation =
+                            if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            TextButton(onClick = { showToken = !showToken }) {
+                                Text(if (showToken) "隐藏" else "显示", style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(
+                            enabled = !testing,
+                            onClick = {
+                                testing = true
+                                testResult = null
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) { GopeedClient(url, token).health() }
+                                    testing = false
+                                    result.fold(
+                                        onSuccess = { v -> testOk = true; testResult = "连接成功，Gopeed v$v" },
+                                        onFailure = { e -> testOk = false; testResult = "连接失败：" + (e.message ?: "") },
+                                    )
+                                }
+                            },
+                        ) { Text(if (testing) "测试中…" else "测试连接") }
+                    }
+                    testResult?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            it, style = MaterialTheme.typography.bodySmall,
+                            color = if (testOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    if (token.isBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "未配置 Token，将回退内置引擎（Gopeed 关闭了 API 认证时可留空并直接测试连接）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                services.settings.gopeedUrl = url
+                services.settings.gopeedToken = token
+                services.settings.downloadEngine = engine
                 onClose()
             }) { Text("保存") }
         },

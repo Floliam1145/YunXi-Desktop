@@ -9,9 +9,11 @@ import com.yunx.app.data.download.JsonDownloadTaskStore
 import com.yunx.app.data.network.HttpClients
 import com.yunx.app.data.network.XunleiDeviceFingerprint
 import com.yunx.app.data.security.FileCredentialCipher
+import com.yunx.app.util.DiagnosticLog
 import com.yunx.desktop.app.CloudDriveController
 import com.yunx.desktop.app.DriveAccountStore
 import com.yunx.desktop.app.DriveLogin
+import com.yunx.desktop.app.GopeedClient
 import com.yunx.desktop.app.RecentResolveStore
 import com.yunx.desktop.app.ResolveController
 import androidx.compose.runtime.mutableStateOf
@@ -97,6 +99,18 @@ class AppServices {
             concurrencyProvider = { settings.maxConcurrent },
             speedLimitProvider = { settings.speedLimitBytes },
             retryCountProvider = { settings.retryCount },
+            externalEngine = { url, name, headers, size ->
+                if (!settings.gopeedConfigured) false
+                else GopeedClient(settings.gopeedUrl, settings.gopeedToken)
+                    .createTask(url, name, headers, effectiveDownloadDir().absolutePath)
+                    .fold(
+                        onSuccess = { true },
+                        onFailure = { err ->
+                            DiagnosticLog.warn(DiagnosticLog.NETWORK, "gopeed_submit_failed", err.message ?: "")
+                            false
+                        },
+                    )
+            },
         )
     }
 
@@ -152,6 +166,24 @@ class SettingsStore(file: File) {
     var retryCount: Int
         get() = j.optInt("retry", 3).coerceIn(0, 10)
         set(v) { put("retry", v.coerceIn(0, 10)) }
+
+    /** 下载引擎：builtin = 应用内分片下载（默认）；gopeed = 新任务交给本机 Gopeed（外部进程） */
+    var downloadEngine: String
+        get() = if (j.optString("download_engine", "builtin") == "gopeed") "gopeed" else "builtin"
+        set(v) { put("download_engine", if (v == "gopeed") "gopeed" else "builtin") }
+
+    /** Gopeed REST API 地址（默认 http://127.0.0.1:9999） */
+    var gopeedUrl: String
+        get() = j.optString("gopeed_url").trim().ifBlank { "http://127.0.0.1:9999" }
+        set(v) { put("gopeed_url", v.trim()) }
+
+    /** Gopeed API Token（Gopeed 未开启 API 认证时可为空） */
+    var gopeedToken: String
+        get() = j.optString("gopeed_token").trim()
+        set(v) { put("gopeed_token", v.trim()) }
+
+    /** 外部引擎是否真正生效：选了 Gopeed 且填了 Token；不成立时静默回退内置引擎 */
+    val gopeedConfigured: Boolean get() = downloadEngine == "gopeed" && gopeedToken.isNotBlank()
 
     /** 外观主题：system / light / dark（Compose 可观察，设置里切换后立即生效） */
     private val themeState = mutableStateOf(
@@ -259,9 +291,9 @@ class SettingsStore(file: File) {
 
     /** 每个网盘独立的分片线程数：迅雷默认 8（其接口并发敏感），其余默认 32；全部可在设置页分别调节 */
     fun threadsFor(platform: String): Int =
-        j.optInt(threadsKey(platform), defaultThreads(platform)).coerceIn(1, 512)
+        j.optInt(threadsKey(platform), defaultThreads(platform)).coerceIn(1, 1024)
 
-    fun setThreads(platform: String, value: Int) = put(threadsKey(platform), value.coerceIn(1, 512))
+    fun setThreads(platform: String, value: Int) = put(threadsKey(platform), value.coerceIn(1, 1024))
 
     private fun threadsKey(platform: String): String =
         if (platform.isBlank() || platform == DownloadPlatform.GENERIC) "threads" else "threads_$platform"

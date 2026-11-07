@@ -134,6 +134,8 @@ private fun DownloadTaskRow(
                     when (t.status) {
                         DownloadTaskEntity.STATUS_DOWNLOADING, DownloadTaskEntity.STATUS_PENDING ->
                             TextButton(onClick = { services.downloadManager.pause(t.id) }) { Text("暂停") }
+                        // 外部引擎（Gopeed）接管的任务不能"继续"：那会让内置引擎再下一遍
+                        DownloadTaskEntity.STATUS_EXTERNAL -> Unit
                         else ->
                             TextButton(onClick = { services.downloadManager.start(t.id) }) { Text("继续") }
                     }
@@ -187,6 +189,7 @@ private fun statusText(t: DownloadTaskEntity, speedBps: Long?): String = when (t
     DownloadTaskEntity.STATUS_PAUSED -> "已暂停（" + formatSize(t.downloadedSize) + "）"
     DownloadTaskEntity.STATUS_COMPLETED -> "已完成 → " + t.savePath
     DownloadTaskEntity.STATUS_FAILED -> "失败"
+    DownloadTaskEntity.STATUS_EXTERNAL -> "已交给 Gopeed（由 Gopeed 下载）"
     else -> "未知"
 }
 

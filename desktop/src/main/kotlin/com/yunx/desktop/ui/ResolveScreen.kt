@@ -337,7 +337,7 @@ private fun ResolveInputArea(
         value = link,
         onValueChange = onLink,
         modifier = Modifier.fillMaxWidth(),
-        label = { Text("粘贴网盘分享链接（也支持整段分享文案）") },
+        label = { Text("粘贴分享链接或视频链接（也支持整段分享文案）") },
         supportingText = { Text("支持：夸克 / UC / 迅雷 / 百度 / 139 / 123 / 115 / 蓝奏云（含优享版）/ 光鸭云盘") },
         minLines = 2,
     )

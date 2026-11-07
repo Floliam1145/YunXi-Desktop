@@ -28,12 +28,16 @@ data class DownloadTaskEntity(
         const val STATUS_COMPLETED = 3
         const val STATUS_FAILED = 4
 
+        /** 已交给外部下载引擎（Gopeed）：本机不再参与下载，删除只移除这条记录 */
+        const val STATUS_EXTERNAL = 5
+
         fun statusText(status: Int): String = when (status) {
             STATUS_PENDING -> "等待中"
             STATUS_DOWNLOADING -> "下载中"
             STATUS_PAUSED -> "已暂停"
             STATUS_COMPLETED -> "已完成"
             STATUS_FAILED -> "失败"
+            STATUS_EXTERNAL -> "已交给 Gopeed"
             else -> "未知"
         }
     }
