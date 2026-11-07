@@ -38,8 +38,8 @@ import java.io.IOException
  * - **数据来源手法**：请求 iesdouyin 分享页的 SSR，从 HTML 里抠出 `window._ROUTER_DATA`
  *   （抖音给移动端 Web 的预渲染数据，字段语义见参考实现 `douyin/video.py`），再对视频走
  *   `aweme/v1/play` 端点探测**无水印**直链。
- * - **是否需要登录**：不需要。但抖音要求先带上一枚匿名 `ttwid` Cookie，否则返回验证页
- *   （见 [ensureTtwid]）。
+ * - **是否需要登录**：可选。匿名时抖音要求先带上一枚匿名 `ttwid` Cookie，否则返回验证页（见
+ *   [ensureTtwid]）；**带登录态时 HTTP 路线实测能拿到作品数据**（真机日志），故 [parse] 有登录态先走 HTTP。
  * - **产出形态**：视频命中 → 单条 [VideoMediaKind.VIDEO] 直链；图文命中 → 多条
  *   [VideoMediaKind.IMAGE] 原图。二者互斥（与参考实现的 `if/elif` 一致）。
  *
@@ -106,13 +106,51 @@ object DouyinParser : VideoParser {
     private data class ResolvedMedia(val url: String, val size: Long, val headers: Map<String, String>)
 
     override suspend fun parse(link: DetectedVideoLink, cookie: String): VideoParseResult {
-        // ★ 主路线：隐藏 WebView 真跑一遍页面。纯 HTTP 拿不到数据 —— 先要过 byted_acrawler 挑战，
-        //   而真页面里数据又只渲染在 DOM 里（见类注释的「重要现状」）。
+        val shareUrl = buildShareUrl(link)
+
+        // ★ 有登录态先走 HTTP（2026-11 真机实测）：带上登录 Cookie 后 SSR 页直接给出作品数据，
+        //   而 WebView 路线此时仍 headless_not_ready、白等满 40s 才回退，顺序必须反过来。
+        if (cookie.isNotBlank()) {
+            tryHttpData(link, shareUrl, cookie)?.let { return buildFromHttpData(link, shareUrl, it) }
+        }
+
+        // 兜底 1：隐藏 WebView 真跑一遍页面（无登录态时它才是主路线，要跑完 byted_acrawler 挑战）。
         fetchViaWebView(link, cookie)?.let { return buildFromWebView(link, it) }
 
-        // 回退：老的 HTTP + SSR 路线。2026-10 起基本必然拿不到数据，保留只为抖音万一回退回去。
-        val shareUrl = buildShareUrl(link)
-        val data = fetchWorkData(link, shareUrl, cookie)
+        // 兜底 2：老的 HTTP + SSR 路线（匿名前提下基本拿不到数据，见类注释的「重要现状」）。
+        tryHttpData(link, shareUrl, cookie)?.let { return buildFromHttpData(link, shareUrl, it) }
+
+        throw VideoParseException(
+            VideoParseErrorKind.UNKNOWN,
+            "抖音没有返回作品数据：未登录时抖音目前不返回作品数据，请在账号页登录抖音后重试" +
+                "（作品也可能已删除或不可见）"
+        )
+    }
+
+    /**
+     * HTTP + SSR 路线的一次尝试：拿不到作品对象就返回 null，由调用方继续兜底。
+     * ★ 只吞这两类失败 —— 取消异常（`CancellationException`）必须照常上抛，否则取消会被当成路线失败。
+     */
+    private suspend fun tryHttpData(
+        link: DetectedVideoLink,
+        shareUrl: String,
+        cookie: String
+    ): JSONObject? = try {
+        fetchWorkData(link, shareUrl, cookie).takeIf { it.length() > 0 }
+    } catch (e: VideoParseException) {
+        DiagnosticLog.warn(DiagnosticLog.NETWORK, "douyin_http_route_failed", "${e.kind}: ${e.message}")
+        null
+    } catch (e: IOException) {
+        DiagnosticLog.warn(DiagnosticLog.NETWORK, "douyin_http_route_failed", "io: ${e.message}")
+        null
+    }
+
+    /** 把 HTTP 路线拿到的作品对象拼成解析结果（登录态首选路线与匿名兜底路线共用这一份逻辑） */
+    private suspend fun buildFromHttpData(
+        link: DetectedVideoLink,
+        shareUrl: String,
+        data: JSONObject
+    ): VideoParseResult {
         val mediaHeaders = buildMediaHeaders(shareUrl)
 
         val title = data.optStringAny("desc")

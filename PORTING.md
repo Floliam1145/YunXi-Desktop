@@ -558,3 +558,17 @@
 - 日志新增 `headless_cookie_injected`（只记域名与条数，不含 Cookie 明文）
 
 注意：这条路径是否能把抖音修回来，取决于抖音除 Cookie 外是否还校验设备指纹，需真机登录后实测确认。
+
+#### 第三十六阶段补记：抖音解析顺序调整（实测结论）
+
+真机日志证明生效路径与预期不同：`headless_cookie_injected domain=douyin.com 注入 59 条` 之后，
+WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的是回退的 HTTP 路线**
+（`www.iesdouyin.com 200` → `aweme.snssdk.com 206`）。即：登录 Cookie 让 SSR 接口恢复了数据，
+而不需要浏览器渲染。
+
+- `DouyinParser.parse` 顺序改为：**有登录 Cookie 先走 HTTP**（2–3 秒出结果）→ 失败再起 WebView
+  （原主路线，保留为兜底）→ 再失败才抛错
+- 「从 data 构造 VideoParseResult」的代码抽成 `buildFromHttpData`（suspend），两条路径共用一份
+- 三条路都失败时，异常信息明确提示「未登录时抖音不返回作品数据，请在账号页登录抖音后重试」
+- 用 `try/catch(VideoParseException, IOException)` 而非 `runCatching`：后者会吞掉 `CancellationException`，
+  把「协程取消」误当成「HTTP 失败」继续起浏览器空跑
