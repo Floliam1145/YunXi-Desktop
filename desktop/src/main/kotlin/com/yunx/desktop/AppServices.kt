@@ -114,15 +114,20 @@ class AppServices {
             speedLimitProvider = { settings.speedLimitBytes },
             retryCountProvider = { settings.retryCount },
             externalEngine = { url, name, headers, size ->
+                // false 只表示「用户没启用外部引擎 → 走内置」；一旦启用 Gopeed，任何失败都要抛出去，
+                // 由任务层记为失败并露出原因（用户要求：选了 Gopeed 就一直用 Gopeed，不回退）
                 if (settings.downloadEngine != "gopeed") false
-                else if (!gopeedProvisioner.localExe().isFile) false   // 没装引擎 -> 回退内置
                 else {
+                    if (!gopeedProvisioner.localExe().isFile) {
+                        throw IllegalStateException("还没有下载 Gopeed 引擎，请到「设置 → 下载 → 下载引擎」点「一键准备」")
+                    }
                     // 高级：手填了地址就用它（用户自己装的 Gopeed）；留空 = 零配置随机端口 + 空 token
                     val manualUrl = settings.gopeedManualUrl
                     val port = if (manualUrl.isNotEmpty()) 0
                                else withContext(Dispatchers.IO) {
-                                   // 阻塞：起进程并等 /api/v1/info。失败要留痕，否则提交侧静默回退无从排查
-                                   gopeedProvisioner.launch().onFailure { err ->
+                                   // 阻塞：起进程并等 /api/v1/info
+                                   val launched = gopeedProvisioner.launch()
+                                   launched.exceptionOrNull()?.let { err ->
                                        DiagnosticLog.warn(
                                            DiagnosticLog.NETWORK,
                                            "gopeed_launch_failed",
@@ -132,14 +137,14 @@ class AppServices {
                                    gopeedProvisioner.currentPort()
                                }
                     val baseUrl = manualUrl.ifEmpty { if (port > 0) "http://127.0.0.1:$port" else "" }
-                    if (baseUrl.isEmpty()) false
-                    else GopeedClient(baseUrl, settings.gopeedManualToken)
+                    if (baseUrl.isEmpty()) throw IllegalStateException("Gopeed 引擎没能启动，详见「打开目录」里的 gopeed.log")
+                    GopeedClient(baseUrl, settings.gopeedManualToken)
                         .createTask(url, name, headers, effectiveDownloadDir().absolutePath)
                         .fold(
                             onSuccess = { true },
                             onFailure = { err ->
                                 DiagnosticLog.warn(DiagnosticLog.NETWORK, "gopeed_submit_failed", err.message ?: "")
-                                false
+                                throw IllegalStateException(err.message ?: "提交到 Gopeed 失败")
                             },
                         )
                 }

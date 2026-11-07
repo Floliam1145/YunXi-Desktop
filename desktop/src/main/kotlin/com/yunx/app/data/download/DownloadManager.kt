@@ -298,14 +298,38 @@ class DownloadManager(
             url.substringAfterLast('/').substringBefore('?')
                 .ifBlank { "download_${System.currentTimeMillis()}" }
         }
-        // 外部引擎（Gopeed）优先：提交成功就只留一条展示记录（STATUS_EXTERNAL），不启动内置分片下载；
-        // 未配置/提交失败（含 Gopeed 未运行、Token 错、超时）一律回退内置流程，任务不会丢
+        // 外部引擎（Gopeed）：提交成功只留一条展示记录（STATUS_EXTERNAL），不启动内置分片下载。
+        // 返回 false = 用户没启用外部引擎（走内置）；**抛异常 = 已启用但失败** —— 按用户要求
+        // 「选了 Gopeed 就一直用 Gopeed，直到主动切回内置」，此时任务记为失败并露出原因，
+        // 绝不静默改用内置引擎（否则用户会以为引擎切换没生效）。
         val engine = externalEngine
         if (engine != null) {
             // 外部提交是阻塞 HTTP（最长 10 秒），放到 IO 线程，避免调用方在 UI 线程上等
-            val handedOff = runCatching {
+            val handedOff = try {
                 withContext(Dispatchers.IO) { engine(url, safeName, headers, size) }
-            }.getOrDefault(false)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                DiagnosticLog.warn(
+                    DiagnosticLog.NETWORK, "gopeed_submit_failed",
+                    "外部引擎已启用但提交失败：${e.message ?: e.javaClass.simpleName}",
+                )
+                val failedId = dao.insert(
+                    DownloadTaskEntity(
+                        url = url,
+                        fileName = safeName,
+                        totalSize = size,
+                        downloadedSize = 0L,
+                        status = DownloadTaskEntity.STATUS_FAILED,
+                        errorMsg = "提交到 Gopeed 失败：" + (e.message ?: e.javaClass.simpleName),
+                        savePath = "",
+                        requestHeadersJson = encodeHeaders(headers),
+                        platform = platform
+                    )
+                )
+                Log.w(TAG, "enqueue: 外部引擎提交失败，任务记为失败 id=$failedId")
+                return failedId
+            }
             if (handedOff) {
                 val externalId = dao.insert(
                     DownloadTaskEntity(
@@ -322,10 +346,6 @@ class DownloadManager(
                 Log.d(TAG, "enqueue: 已交给 Gopeed id=$externalId fileName=$safeName")
                 return externalId
             }
-            DiagnosticLog.warn(
-                DiagnosticLog.NETWORK, "gopeed_submit_failed",
-                "未配置或提交失败，已回退内置引擎：${LogRedactor.url(url)}",
-            )
         }
         Log.d(TAG, "enqueue: origin=${LogRedactor.url(url)} fileName=$safeName headers=${headers.keys} size=$size")
         val id = dao.insert(

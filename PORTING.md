@@ -645,3 +645,15 @@ WebView 路线仍 `headless_not_ready`（等满 40s），**真正拿到数据的
   提交任务时会再拉起一个 gopeed.exe，而旧进程占着 bolt 存储锁导致新进程起不来，客户端于是连到死端口
   报 `ConnectException` 并静默回退内置引擎（诊断日志 `gopeed_submit_failed`）
 - 应用退出（`onCloseRequest`）时 `stop()` 收掉引擎，避免留下孤儿进程污染下次会话
+
+#### 第四十一阶段：下载引擎选择「一旦切到 Gopeed 就不再偷偷回退」
+
+- 用户要求：切到 Gopeed 后，以后每次打开都用 Gopeed，直到主动切回内置。
+  选择本身早已持久化（`settings.json` 的 `download_engine`），问题出在**失败时的静默回退**：
+  Gopeed 起不来或提交失败时，任务会悄悄改用内置引擎，用户看到的现象就是「又变回内置了」。
+- `DownloadManager.enqueue` 的外部引擎语义随之收紧：
+  - 返回 `false` = 用户没启用外部引擎 → 走内置（唯一会走内置的情况）
+  - **抛出异常 = 已启用但失败** → 任务记为 `STATUS_FAILED` 并在列表里显示具体原因（不回退）
+- `AppServices.externalEngine`：未下载引擎、引擎起不来、提交失败都抛出可读错误
+  （「还没有下载 Gopeed 引擎，请到设置 → 下载 → 下载引擎 点一键准备」/「Gopeed 引擎没能启动，详见 gopeed.log」）
+- 顺带：视频识别提示去掉了「正在解析」（`识别到 哔哩哔哩 视频`）
