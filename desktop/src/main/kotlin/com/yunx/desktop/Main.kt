@@ -357,8 +357,18 @@ fun AppRoot(
                         transitionSpec = {
                             val forward = targetState.ordinal > initialState.ordinal
                             val dir = if (forward) 1 else -1
-                            (slideInHorizontally(tween(260)) { w -> dir * w / 8 } + fadeIn(tween(220))) togetherWith
-                                (slideOutHorizontally(tween(260)) { w -> -dir * w / 10 } + fadeOut(tween(160)))
+                            val enter = slideInHorizontally(tween(260)) { w -> dir * w / 8 } + fadeIn(tween(220))
+                            val exit = slideOutHorizontally(tween(260)) { w -> -dir * w / 10 } + fadeOut(tween(160))
+                            // 各页高度不同：尺寸立即切换，避免容器高度跟着弹簧动画弹一下
+                            androidx.compose.animation.ContentTransform(
+                                enter,
+                                exit,
+                                0f,
+                                androidx.compose.animation.SizeTransform(
+                                    clip = false,
+                                    sizeAnimationSpec = { _, _ -> androidx.compose.animation.core.tween(0) },
+                                ),
+                            )
                         },
                         label = "tab-content",
                     ) { current ->

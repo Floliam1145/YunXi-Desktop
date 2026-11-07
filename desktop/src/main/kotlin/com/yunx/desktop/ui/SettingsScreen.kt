@@ -7,6 +7,10 @@
 package com.yunx.desktop.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -108,15 +112,25 @@ fun SettingsScreen(services: AppServices, snackbar: SnackbarHostState, onOpenAbo
                 transitionSpec = {
                     // 原点只在点入口时算一次，进出两个方向共用；拿不到就退化为靠上居中
                     val o = origin ?: TransformOrigin(0.5f, 0f)
+                    val enter: EnterTransition
+                    val exit: ExitTransition
                     if (targetState != null) {
                         // 进入二级：从入口行位置放大进来（tween 默认曲线即 FastOutSlowInEasing）
-                        (fadeIn(tween(220)) + scaleIn(tween(300), initialScale = 0.88f, transformOrigin = o)) togetherWith
-                            (fadeOut(tween(140)) + scaleOut(tween(200), targetScale = 0.98f))
+                        enter = fadeIn(tween(180)) + scaleIn(tween(220), initialScale = 0.94f, transformOrigin = o)
+                        exit = fadeOut(tween(120)) + scaleOut(tween(160), targetScale = 0.99f)
                     } else {
                         // 返回一级：二级页缩回同一个原点
-                        (fadeIn(tween(180)) + scaleIn(tween(240), initialScale = 0.98f)) togetherWith
-                            (fadeOut(tween(160)) + scaleOut(tween(240), targetScale = 0.88f, transformOrigin = o))
+                        enter = fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.99f)
+                        exit = fadeOut(tween(130)) + scaleOut(tween(180), targetScale = 0.94f, transformOrigin = o)
                     }
+                    // 尺寸不做动画：一二级内容高度差很大，默认 SizeTransform 会让滚动容器弹簧式弹一下，
+                    // 比缩放本身更影响顺滑度（sizeTransform 属性是 internal，只能走构造函数）
+                    ContentTransform(
+                        enter,
+                        exit,
+                        0f,
+                        SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(0) }),
+                    )
                 },
                 label = "settings-section",
             ) { current ->

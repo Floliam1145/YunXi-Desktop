@@ -491,3 +491,15 @@
 - `SettingsColumn` 改为接收外部 `ScrollState`，换页时 `LaunchedEffect(section) { scroll.scrollTo(0) }` 回到顶部
 - 只用稳定 API（`AnimatedContent` / `scaleIn` / `scaleOut` / `TransformOrigin`），未引入
   `SharedTransitionLayout`（实验性）；曲线用 `tween` 默认的 FastOutSlowIn，未用弹簧
+
+#### 第三十三阶段：切换流畅度
+
+- 设置页一二级切换与底部 Tab 切换原先都用 `AnimatedContent` 的**默认 `SizeTransform`**，
+  即切换时容器高度也在做弹簧动画。设置页两级内容高度差很大（一级约 600dp、二级常 900dp+），
+  底部四个页面高度也各不相同，滚动容器会跟着「弹一下」，观感比缩放本身更卡
+- 两处均改为 `ContentTransform(enter, exit, 0f, SizeTransform(clip = false, sizeAnimationSpec = { _, _ -> tween(0) }))`：
+  尺寸立即切换，只保留淡入/位移/轻微缩放
+- 设置页缩放幅度收敛（进入 0.88 → 0.94、返回 0.98 → 0.99），时长 300/240 → 220/180ms，
+  长列表被大幅缩放时的重绘与模糊感一并减轻
+- 注：`ContentTransform.sizeTransform` 属性在 Kotlin 侧是 internal（JVM 有 setter），
+  只能通过构造函数传入；`using()` 在 1.8.2 不存在
