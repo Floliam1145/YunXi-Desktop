@@ -30,11 +30,11 @@ sealed interface UpdateResult {
 object UpdateChecker {
 
     private const val LATEST_URL =
-        "https://api.github.com/repos/Floliam1145/YunX-Desktop/releases/latest"
+        "https://api.github.com/repos/Floliam1145/YunXi-Desktop/releases/latest"
 
     /** 含 Pre-release 时改走列表接口：latest 接口永远不会返回 draft/prerelease */
     private const val RELEASES_URL =
-        "https://api.github.com/repos/Floliam1145/YunX-Desktop/releases?per_page=15"
+        "https://api.github.com/repos/Floliam1145/YunXi-Desktop/releases?per_page=15"
 
     /** 国内直连 GitHub 慢/失败时的兜底下载通道（与上游同款镜像前缀） */
     const val MIRROR_PREFIX = "https://cdn.gh-proxy.org/"

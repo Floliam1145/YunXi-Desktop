@@ -714,7 +714,7 @@ private fun AboutSection(
             ) { Text(if (checking) "检查中…" else "检查更新") }
             Spacer(Modifier.width(6.dp))
             OutlinedButton(onClick = {
-                runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/Floliam1145/YunX-Desktop/releases")) }
+                runCatching { Desktop.getDesktop().browse(java.net.URI("https://github.com/Floliam1145/YunXi-Desktop/releases")) }
             }) { Text("打开发布页") }
         }
     }

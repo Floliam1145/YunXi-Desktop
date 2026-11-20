@@ -537,8 +537,8 @@
 
 #### 发布记录：v0.5.23（首次正式对外发布本阶段全部改动）
 
-- 仓库 `Floliam1145/YunX-Desktop`：`main` 推送 19 个提交（`99b29a1..ca0dae1`）
-- Release：https://github.com/Floliam1145/YunX-Desktop/releases/tag/v0.5.23
+- 仓库 `Floliam1145/YunXi-Desktop`：`main` 推送 19 个提交（`99b29a1..ca0dae1`）
+- Release：https://github.com/Floliam1145/YunXi-Desktop/releases/tag/v0.5.23
   （tag `v0.5.23` → `ca0dae1`，非 draft / 非 prerelease）
 - 资产：`YunX-Desktop-0.5.23-win64-installer.exe`（47.3 MB）、
   `YunX-Desktop-0.5.23-win64-portable.exe`（44.3 MB）、

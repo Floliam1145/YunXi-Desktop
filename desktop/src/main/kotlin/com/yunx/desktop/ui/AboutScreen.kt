@@ -53,7 +53,7 @@ private object AppVersionInfo {
     }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.0.0"
 }
 
-private const val REPO_URL = "https://github.com/Floliam1145/YunX-Desktop"
+private const val REPO_URL = "https://github.com/Floliam1145/YunXi-Desktop"
 private const val RELEASES_URL = REPO_URL + "/releases"
 private const val UPSTREAM_URL = "https://github.com/CYQawa/YunX"
 private const val LICENSE_URL = "https://www.gnu.org/licenses/agpl-3.0.txt"
