@@ -50,7 +50,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/Floliam675/YunX-Desktop/releases) 下载（两种发行版内容完全相同，任选其一）：
+到 [Releases](https://github.com/Floliam1145/YunX-Desktop/releases) 下载（两种发行版内容完全相同，任选其一）：
 
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |

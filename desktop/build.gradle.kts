@@ -55,8 +55,8 @@ compose.desktop {
             // Windows SmartScreen / 智能应用控制仍会按"未签名"处理。
             // 注意：jpackage 在 Windows 下对非 ASCII 元数据会报 "Input length = 1"，这里保持纯英文
             description = "YunX Desktop - network drive share parser and downloader (AGPL-3.0)"
-            vendor = "Floliam675 (github.com/Floliam675/YunX-Desktop)"
-            copyright = "Copyright (C) 2026 Floliam675 - AGPL-3.0 - upstream CYQawa/YunX"
+            vendor = "Floliam1145 (github.com/Floliam1145/YunX-Desktop)"
+            copyright = "Copyright (C) 2026 Floliam1145 - AGPL-3.0 - upstream CYQawa/YunX"
             windows {
                 // 原项目 YunX 的 launcher 图标（AGPL-3.0）转成的多尺寸 ico：exe 与安装器都用它
                 iconFile.set(rootProject.file("packaging/icon.ico"))
