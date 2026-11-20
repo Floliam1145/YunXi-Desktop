@@ -4,7 +4,7 @@ YunX Desktop 源码获取说明（对应本二进制：<VERSION>）
 本程序基于 GNU AGPL-3.0 发布。依据 AGPL 第 4/5 节，你可以从以下地址获取
 与本版本对应的完整源码，并依照 AGPL-3.0 使用、修改与再分发：
 
-  源码仓库：https://github.com/Floliam675/YunX-Desktop
+  源码仓库：https://github.com/Floliam1145/YunXi-Desktop
   版本标签：v<VERSION>（对应仓库该 tag 的源码，或 Release 页自动附带的
             "Source code" 压缩包）
 

@@ -1,7 +1,7 @@
 ======================================================
 YunX Desktop（云析桌面版）· Windows 免安装便携版
-版本：见本包所属的 Release 标签（如 v0.5.1）
-项目主页 / 源码：https://github.com/Floliam675/YunX Desktop
+版本：见本包所属的 Release 标签
+项目主页 / 源码：https://github.com/Floliam1145/YunXi-Desktop
 ======================================================
 
 YunX（云析）是一款网盘分享链接解析与高速下载工具。本目录是 Windows
