@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>云析 RS</title>
+  <style>
+    :root { --primary:#6750A4; --surface:#141218; --surface2:#211F26; --on:#E6E0E9; --variant:#CAC4D0; }
+    * { box-sizing:border-box; }
+    body { margin:0; background:var(--surface); color:var(--on); font-family:'Segoe UI','Microsoft YaHei',sans-serif; }
+    header { padding:16px 18px 10px; font-size:22px; font-weight:600; }
+    main { padding:0 14px 20px; display:flex; flex-direction:column; gap:12px; }
+    textarea, input { width:100%; background:var(--surface2); color:var(--on); border:1px solid #49454F;
+      border-radius:12px; padding:12px; font-size:14px; font-family:inherit; resize:vertical; }
+    textarea:focus, input:focus { outline:2px solid var(--primary); border-color:transparent; }
+    button { background:var(--primary); color:#fff; border:0; border-radius:20px; padding:10px 18px;
+      font-size:14px; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:default; }
+    .row { display:flex; gap:8px; align-items:center; }
+    .file { background:var(--surface2); border-radius:16px; padding:12px 14px; display:flex;
+      justify-content:space-between; gap:10px; align-items:center; }
+    .file .name { font-size:14px; word-break:break-all; }
+    .file .meta { font-size:12px; color:var(--variant); margin-top:4px; }
+    .err { color:#F2B8B5; font-size:13px; white-space:pre-wrap; }
+    .hint { font-size:12px; color:var(--variant); }
+  </style>
+</head>
+<body>
+  <header>云析 RS</header>
+  <main>
+    <textarea id="link" rows="3" placeholder="粘贴夸克分享链接或 GitHub 直链"></textarea>
+    <input id="cookie" placeholder="夸克 Cookie（夸克链接必填）" />
+    <div class="row">
+      <button id="go">解析</button>
+      <span class="hint" id="status"></span>
+    </div>
+    <div id="list" style="display:flex;flex-direction:column;gap:8px;"></div>
+    <div class="err" id="err"></div>
+  </main>
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
