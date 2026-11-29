@@ -8,7 +8,9 @@ const API_BASE: &str = "https://drive-pc.quark.cn";
 const SHARE_TOKEN_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/token?pr=ucpro&fr=pc";
 const SHARE_DETAIL_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/detail?pr=ucpro&fr=pc";
 const DOWNLOAD_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&sys=win32&ve=3.23.2";
-const REFERER: &str = "https://pan.quark.cn/";
+const FILE_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/file?pr=ucpro&fr=pc";
+const SAVE_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?pr=ucpro&fr=pc";
+const TASK_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc";
 const API_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.23.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch";
 
 #[derive(Debug, Clone)]
@@ -61,12 +63,12 @@ pub fn parse_share_url(input: &str) -> Result<ShareRef> {
     Ok(ShareRef { pwd_id, passcode })
 }
 
+/// 与 Kotlin 版 postJson 保持一致：只带 Cookie / UA / Content-Type。
+/// 多带 Referer/Origin 会让取链接口回 41020（服务端当成异常来源）。
 fn headers(cookie: &str) -> Vec<(String, String)> {
     vec![
         ("Cookie".into(), cookie.to_string()),
         ("User-Agent".into(), API_UA.into()),
-        ("Referer".into(), REFERER.into()),
-        ("Origin".into(), "https://pan.quark.cn".into()),
         ("Content-Type".into(), "application/json".into()),
     ]
 }
@@ -104,12 +106,126 @@ pub async fn share_token(share: &ShareRef, cookie: &str) -> Result<ShareToken> {
     })
 }
 
-pub async fn list_share(share: &ShareRef, cookie: &str) -> Result<Vec<ShareFile>> {
+/// 列表 + 配套的 stoken：转存必须用「列这份列表时的同一个 stoken」，
+/// 否则文件 token 对不上，服务端回 41020。
+pub async fn list_share_with_token(
+    share: &ShareRef,
+    cookie: &str,
+    pdir_fid: &str,
+) -> Result<(ShareToken, Vec<ShareFile>)> {
     let token = share_token(share, cookie).await?;
     let url = format!(
-        "{SHARE_DETAIL_URL}&pwd_id={}&stoken={}&pdir_fid=0&ver=2&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&fetch_relate_conversation=0",
+        "{SHARE_DETAIL_URL}&pwd_id={}&stoken={}&pdir_fid={}&ver=2&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=0&fetch_relate_conversation=0",
         share.pwd_id,
-        urlencoding::encode(&token.stoken)
+        urlencoding::encode(&token.stoken),
+        pdir_fid
+    );
+    let mut req = client()?.get(&url);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    check_ok(&v)?;
+    let list = v
+        .get("data")
+        .and_then(|d| d.get("list"))
+        .and_then(|l| l.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for item in list {
+        if std::env::var("YUNX_DEBUG").is_ok() {
+            if let Some(obj) = item.as_object() {
+                println!(
+                    "[debug] share_fid_token={:?}",
+                    obj.get("share_fid_token")
+                );
+            }
+        }
+        if let Ok(f) = serde_json::from_value::<ShareFile>(item) {
+            out.push(f);
+        }
+    }
+    Ok((token, out))
+}
+
+/// 只要列表，丢弃 stoken（用于"看一眼有什么文件"）。
+pub async fn list_share(share: &ShareRef, cookie: &str, pdir_fid: &str) -> Result<Vec<ShareFile>> {
+    Ok(list_share_with_token(share, cookie, pdir_fid).await?.1)
+}
+
+/// 免转存直链：不往用户网盘里转存，直接取分享文件的下载地址。
+pub async fn share_download_link(
+    share: &ShareRef,
+    token: &ShareToken,
+    file: &ShareFile,
+    cookie: &str,
+) -> Result<String> {
+    let body = json!({
+        "fids": [file.fid],
+        "fids_token": [file.share_fid_token],
+        "pwd_id": share.pwd_id,
+        "stoken": token.stoken,
+        // 与游客取链同一端点：speedup_session / token 留空即可
+        // （token 是社交转存令牌，免转存取不到，官方前端同样传空串；
+        //   缺了这两个字段服务端会回 41020 "转存文件token校验异常"）
+        "speedup_session": "",
+        "token": "",
+    });
+    if std::env::var("YUNX_DEBUG").is_ok() {
+        println!("[debug] download body: {}", body);
+    }
+    let mut req = client()?.post(DOWNLOAD_URL).json(&body);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    check_ok(&v)?;
+    let url = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|x| x.get("download_url"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if url.is_empty() {
+        bail!("夸克没有返回下载地址（可能需要登录或触发风控）");
+    }
+    Ok(url.to_string())
+}
+/// 在个人盘根目录建一个临时目录（已存在则返回同名目录的 fid）。
+pub async fn ensure_temp_dir(cookie: &str, dir_name: &str) -> Result<String> {
+    let body = json!({
+        "pdir_fid": "0",
+        "file_name": dir_name,
+        "dir_path": "",
+        "dir": true,
+    });
+    let mut req = client()?.post(FILE_URL).json(&body);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    if code == 0 {
+        if let Some(fid) = v
+            .get("data")
+            .and_then(|d| d.get("fid"))
+            .and_then(|x| x.as_str())
+        {
+            if !fid.is_empty() {
+                return Ok(fid.to_string());
+            }
+        }
+    }
+    // 已存在：从根目录列表里找
+    let list = list_my_files(cookie, "0").await?;
+    for f in &list {
+        if f.dir && f.file_name == dir_name {
+            return Ok(f.fid.clone());
+        }
+    }
+    bail!("无法创建/找到临时目录 {dir_name}（code={code}）");
+}
+
+/// 个人盘目录列表（找已存在的文件/目录用）。
+pub async fn list_my_files(cookie: &str, pdir_fid: &str) -> Result<Vec<ShareFile>> {
+    let url = format!(
+        "{API_BASE}/1/clouddrive/file/sort?pr=ucpro&fr=pc&pdir_fid={pdir_fid}&_page=1&_size=100&_fetch_total=1&_sort=file_type:asc,updated_at:desc"
     );
     let mut req = client()?.get(&url);
     for (k, v) in headers(cookie) { req = req.header(k, v); }
@@ -130,19 +246,82 @@ pub async fn list_share(share: &ShareRef, cookie: &str) -> Result<Vec<ShareFile>
     Ok(out)
 }
 
-/// 免转存直链：不往用户网盘里转存，直接取分享文件的下载地址。
-pub async fn share_download_link(
+/// 把分享文件转存到指定目录，返回 task_id。
+pub async fn save_share(
     share: &ShareRef,
     token: &ShareToken,
     file: &ShareFile,
+    // 文件在「分享内」所在的目录 fid：必须与 list_share 用的 pdir_fid 一致，
+    // 否则服务端回 41020 token 校验异常（根目录传 "0"）。
+    src_pdir_fid: &str,
+    to_pdir_fid: &str,
     cookie: &str,
 ) -> Result<String> {
     let body = json!({
-        "fids": [file.fid],
-        "fids_token": [file.share_fid_token],
+        "fid_list": [file.fid],
+        "fid_token_list": [file.share_fid_token],
+        "to_pdir_fid": to_pdir_fid,
         "pwd_id": share.pwd_id,
         "stoken": token.stoken,
+        "pdir_fid": src_pdir_fid,
+        "scene": "link",
     });
+    let mut req = client()?.post(SAVE_URL).json(&body);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    let task_id = v
+        .get("data")
+        .and_then(|d| d.get("task_id"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    if task_id.is_empty() {
+        let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+        bail!("转存失败（code={code} {msg}）");
+    }
+    Ok(task_id)
+}
+
+/// 轮询转存任务直到完成（最多 30 次 / 约 15 秒）。
+pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
+    let url = format!("{TASK_URL}&task_id={task_id}&retry_index=0");
+    for _ in 0..40 {
+        // 单次网络抖动不该让整个转存失败：失败就等下一轮
+        let attempt = async {
+            let mut req = client()?.get(&url);
+            for (k, v) in headers(cookie) { req = req.header(k, v); }
+            let v: serde_json::Value = req.send().await?.json().await?;
+            Ok::<serde_json::Value, anyhow::Error>(v)
+        }
+        .await;
+        let v = match attempt {
+            Ok(v) => v,
+            Err(err) => {
+                if std::env::var("YUNX_DEBUG").is_ok() {
+                    println!("[debug] poll error: {err}");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                continue;
+            }
+        };
+        let data = v.get("data");
+        let status = data.and_then(|d| d.get("status")).and_then(|x| x.as_i64()).unwrap_or(0);
+        let finished_at = data.and_then(|d| d.get("finished_at")).and_then(|x| x.as_i64()).unwrap_or(0);
+        if status == 2 || finished_at > 0 {
+            return Ok(());
+        }
+        if std::env::var("YUNX_DEBUG").is_ok() {
+            println!("[debug] task raw={}", serde_json::to_string(&v).unwrap_or_default());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    }
+    bail!("转存任务超时");
+}
+
+/// 个人盘文件取直链（转存完成后用）。
+pub async fn personal_download_link(fid: &str, cookie: &str) -> Result<String> {
+    let body = json!({ "fids": [fid] });
     let mut req = client()?.post(DOWNLOAD_URL).json(&body);
     for (k, v) in headers(cookie) { req = req.header(k, v); }
     let v: serde_json::Value = req.send().await?.json().await?;
@@ -155,7 +334,7 @@ pub async fn share_download_link(
         .and_then(|x| x.as_str())
         .unwrap_or("");
     if url.is_empty() {
-        bail!("夸克没有返回下载地址（可能需要登录或触发风控）");
+        bail!("个人盘取链没有返回地址");
     }
     Ok(url.to_string())
 }
