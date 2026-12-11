@@ -561,10 +561,12 @@ async fn login_start(
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
     const LOGIN_W: f64 = 1280.0;
     const LOGIN_H: f64 = 720.0;
+    let veil_script = r#"(function(){function addVeil(){if(document.getElementById('yunx-veil'))return;var v=document.createElement('div');v.id='yunx-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';if(document.documentElement){document.documentElement.appendChild(v);}else{document.addEventListener('DOMContentLoaded',function(){if(!document.getElementById('yunx-veil')){document.documentElement.appendChild(v);}},{once:true});}}addVeil();})();"#;
     let page = tauri::webview::WebviewBuilder::new(
         "login-webview",
         tauri::WebviewUrl::External(parsed),
     )
+    .initialization_script(veil_script)
     .on_page_load(|webview, payload| {
         // 登录网页加载完成后放大窗口：放大期间先把网页移出屏幕（避免 WebView 重绘黑边），
         // 动画结束后移回并铺满，视觉上"网页先出现 → 窗口展开 → 网页铺满"。
@@ -590,14 +592,8 @@ async fn login_start(
                         if let Some(bar) = handle.get_webview("login-bar") {
                             let _ = bar.set_size(tauri::LogicalSize::new(LOGIN_W, 44.0));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(80));
-                        // ② 注入全屏黑色遮罩（黑场），窗口在黑场中展开
-                        if let Some(page_wv) = handle.get_webview("login-webview") {
-                            let _ = page_wv.eval(
-                                "if(!document.getElementById('yunx-veil')){var v=document.createElement('div');v.id='yunx-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';document.documentElement.appendChild(v);}",
-                            );
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        // ② 页面加载全程有黑罩（初始化脚本注入），窗口直接黑场中展开
+                        std::thread::sleep(std::time::Duration::from_millis(60));
                         // ③ 窗口展开（黑场中进行，无黑边无闪烁）
                         let _ = win.set_background_color(Some(tauri::window::Color(11, 10, 15, 255)));
                         animate_window_size(
