@@ -1399,3 +1399,17 @@ button:focus:not(:focus-visible) {
     scroll-behavior: auto !important;
   }
 }
+
+/* ===== 二级菜单设置页 / 账号面板补充 ===== */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip-dim { opacity: .55; }
+.badge-ok { background: color-mix(in srgb, var(--primary) 22%, transparent); color: var(--primary); }
+.segmented { display: flex; gap: 6px; flex-wrap: wrap; }
+.seg { background: var(--surface2); color: var(--on); border: 1px solid var(--outline, #49454F);
+  border-radius: 999px; padding: 6px 14px; font-size: 13px; cursor: pointer; }
+.seg-active { background: var(--primary); color: #fff; border-color: transparent; }
+.swatch { width: 34px; height: 34px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.swatch-active { border-color: var(--on); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 60%, transparent); }
+.settings-entry { cursor: pointer; }
+.settings-entry:hover { background: color-mix(in srgb, var(--primary) 8%, var(--surface2)); }
+.settings-arrow { font-size: 20px; color: var(--variant, #CAC4D0); padding: 0 6px; }

@@ -1,601 +1,510 @@
 /*
- * 云盘页（原生 ES module，无框架无构建）
+ * 云盘页：网盘账号管理 + 个人盘浏览（对齐原版 CloudScreen：账号与云盘在同一页）。
  *
- * 交互参考原版 Compose 的 CloudScreen：顶部选网盘 → 浏览个人盘 → 面包屑返回。
- * 与后端契约见 docs/api-contract.md：
- *   cloud_platforms / cloud_list / cloud_download / cloud_delete / cloud_rename
+ * 依赖 app.js 的全局能力：Yunx.invoke / router / ui.toast/dialog / state.settings /
+ * setSetting / fmtSize / openUrl；本文件不重复定义这些。
  *
- * 只依赖 app.js 暴露的全局能力（本文件不重复定义）：
- *   window.Yunx.invoke(name, args)            Tauri command 调用
- *   window.Yunx.router.register(name, render) 页面注册
- *   window.Yunx.ui.toast(msg, type)           轻提示
- *   window.Yunx.ui.dialog / ui.prompt        确认框 / 输入框
- *   window.Yunx.state.settings               全局设置（引擎 / 线程数 / 保存目录）
- *   window.Yunx.fmtSize                      文件大小格式化
+ * 后端 command：
+ *   cloud_platforms                    → [{ id, label, logged_in, nickname }]
+ *   cloud_list(platform, dirToken)     → [{ fid, file_name, size, dir }]
+ *   cloud_download(platform, fid, fileName, saveDir, engine, threads) → taskId
+ *   cloud_delete(platform, fid) / cloud_rename(platform, fid, newName)
+ *   accounts_list / account_active / account_set / account_remove / account_save
+ *   login_start(platform) / login_poll(platform, sessionId) / login_cancel(sessionId)
  */
 'use strict';
 
-/* ===================== 常量 ===================== */
-/* 个人盘根目录 token：cloud-porter 约定 "" / "0" / "/" 都会归一为根，前端统一传 "0" */
-const ROOT_TOKEN = '0';
+const CLOUD = (() => {
+  const { invoke, router, ui, state } = window.Yunx;
 
-/* pan189（天翼 189）个人盘目录浏览尚未接入，先禁用入口 */
-const BROWSE_UNSUPPORTED = new Set(['pan189']);
+  /* 平台兜底列表（cloud_platforms 不可用时） */
+  const FALLBACK = [
+    { id: 'quark', label: '夸克' },
+    { id: 'uc', label: 'UC' },
+    { id: 'baidu', label: '百度' },
+    { id: 'c139', label: '天翼139' },
+    { id: 'guangya', label: '光鸭' },
+    { id: 'lanzou', label: '蓝奏' },
+    { id: 'pan115', label: '115' },
+    { id: 'pan123', label: '123' },
+    { id: 'pan189', label: '天翼189' },
+    { id: 'xunlei', label: '迅雷' },
+  ];
 
-/* cloud_platforms 未带 label 时的中文兜底（id 与后端约定一致） */
-const PLATFORM_LABELS = {
-  quark: '夸克',
-  uc: 'UC',
-  baidu: '百度',
-  c139: '天翼139',
-  guangya: '光鸭',
-  lanzou: '蓝奏',
-  pan115: '115',
-  pan123: '123',
-  pan189: '天翼189',
-  xunlei: '迅雷',
-};
-
-/* 静态 SVG 图标（仅静态字符串，不拼接用户数据） */
-const ICON_FOLDER =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">' +
-  '<path d="M3.5 7.5a2 2 0 0 1 2-2h3.2l1.8 2h8a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
-const ICON_FILE =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round">' +
-  '<path d="M6 3.5h7l5 5v12H6z"/><path d="M13 3.5v5h5"/></svg>';
-const ICON_CLOUD =
-  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">' +
-  '<path d="M7 18.5a4.2 4.2 0 0 1-.9-8.3 5.6 5.6 0 0 1 10.8-1 3.8 3.8 0 0 1 .6 7.5"/>' +
-  '<path d="M12 12.5v7"/><path d="m9.5 16.5 2.5 2.5 2.5-2.5"/></svg>';
-
-/* ===================== 通用小工具 ===================== */
-function el(tag, cls, text) {
-  const node = document.createElement(tag);
-  if (cls) node.className = cls;
-  if (text != null) node.textContent = text;
-  return node;
-}
-
-function button(label, cls, onClick) {
-  const node = el('button', cls, label);
-  node.type = 'button';
-  if (onClick) node.addEventListener('click', onClick);
-  return node;
-}
-
-function errText(err) {
-  if (!err) return '未知错误';
-  if (typeof err === 'string') return err;
-  return err.message || String(err);
-}
-
-function toast(message, type = 'info') {
-  const ui = window.Yunx && window.Yunx.ui;
-  if (ui && typeof ui.toast === 'function') ui.toast(message, type);
-  else console.log('[yunx:toast]', message);
-}
-
-function invoke(name, args) {
-  return window.Yunx.invoke(name, args);
-}
-
-function fmtSize(n) {
-  return window.Yunx.fmtSize(n);
-}
-
-/** 页头：标题 + 副标题 + 右侧动作（与 app.js 的解析/下载页保持同一结构） */
-function pageHead(title, subtitle, action) {
-  const head = el('div', 'page-head');
-  const textBox = el('div', 'grow');
-  textBox.append(el('h1', 'page-title', title));
-  if (subtitle) textBox.append(el('div', 'page-sub', subtitle));
-  head.append(textBox);
-  if (action) head.append(action);
-  return head;
-}
-
-function loadingBlock(text) {
-  const box = el('div', 'loading-block');
-  box.append(el('span', 'spinner'), el('span', null, text));
-  return box;
-}
-
-function emptyState(title, sub, icon) {
-  const box = el('div', 'empty-state');
-  if (icon) {
-    const iconBox = el('span', null);
-    iconBox.style.cssText = 'display:inline-flex;width:42px;height:42px;opacity:.4;color:var(--variant);';
-    iconBox.innerHTML = icon;
-    const svg = iconBox.firstElementChild;
-    if (svg) {
-      svg.style.width = '100%';
-      svg.style.height = '100%';
-    }
-    box.append(iconBox);
-  }
-  box.append(el('div', 'empty-title', title));
-  if (sub) box.append(el('div', 'empty-sub', sub));
-  return box;
-}
-
-function errorCard(message, onRetry) {
-  const card = el('div', 'card stack');
-  card.append(el('div', 'err', message));
-  if (onRetry) {
-    const actions = el('div', 'row');
-    actions.append(button('重试', 'btn btn-outline btn-sm', onRetry));
-    card.append(actions);
-  }
-  return card;
-}
-
-/** 平台信息归一：兼容后端只返回 id / logged_in（label/nickname 由 task 层拼装） */
-function normalizePlatform(raw) {
-  const id = String((raw && raw.id) || '');
-  return {
-    id,
-    label: (raw && raw.label) || PLATFORM_LABELS[id] || id || '未知网盘',
-    logged_in: Boolean(raw && (raw.logged_in ?? raw.loggedIn)),
-    nickname: (raw && (raw.nickname || raw.nickName)) || '',
-  };
-}
-
-/** 当前全局设置（app.js 启动时已加载；取不到时用默认值） */
-function currentSettings() {
-  const Y = window.Yunx || {};
-  const settings = (Y.state && Y.state.settings) || {};
-  const engine = String(settings.engine || 'builtin');
-  return {
-    engine: ['builtin', 'aria2', 'gopeed'].includes(engine) ? engine : 'builtin',
-    threads: Number(settings.threads) > 0 ? Number(settings.threads) : 8,
-    saveDir: String(settings.save_dir || ''),
-  };
-}
-
-/* ===================== 页面 ===================== */
-function renderCloud(host) {
-  host.replaceChildren();
-
-  const state = {
+  const view = {
+    host: null,
     platforms: [],
-    platformsLoading: true,
-    platformsError: '',
-    current: null, // { id, label, logged_in, nickname }
-    path: [], // 已进入的目录 [{ name, token }]
+    selected: null, // 当前浏览的平台 id
+    stack: [], // 目录栈 [{ fid, name }]
     files: [],
-    filesLoading: false,
-    filesError: '',
+    loading: false,
+    dirLoading: false,
+    error: '',
+    // 账号面板展开状态
+    accountsOpen: true,
   };
-  const mounted = () => host.isConnected;
 
-  /* ---------- 页头 ---------- */
-  const refreshBtn = button('刷新', 'btn btn-outline btn-sm', () => refreshAll());
-  refreshBtn.title = '刷新网盘登录状态与当前目录';
-  host.append(
-    pageHead(
-      '云盘',
-      '选择已登录的网盘浏览个人盘文件；未登录的网盘请先到「设置 → 账号」完成登录。',
-      refreshBtn,
-    ),
-  );
+  // 网页登录会话（模块级：离开页面再回来可继续）
+  let pendingLogin = null; // { platform, sessionId, statusText }
+  let pollTimer = 0;
 
-  /* ---------- 网盘选择 ---------- */
-  const platformWrap = el('div', 'row');
-  platformWrap.style.flexWrap = 'wrap';
-  host.append(platformWrap);
-
-  /* ---------- 浏览区（选中网盘后才显示） ---------- */
-  const browse = el('div', 'stack');
-  browse.style.display = 'none';
-  host.append(browse);
-
-  // 二级页顶部：返回列表 + 网盘名 + 登录账号
-  const browseTop = el('div', 'row');
-  browseTop.style.flexWrap = 'wrap';
-  const backBtn = button('← 网盘列表', 'btn btn-ghost btn-sm', () => closePlatform());
-  const platformTitle = el('div', null, '');
-  platformTitle.style.cssText = 'font-size:16px;font-weight:600;';
-  const accountHint = el('span', 'hint');
-  browseTop.append(backBtn, platformTitle, el('span', 'spacer'), accountHint);
-  browse.append(browseTop);
-
-  // 面包屑 + 上一级 + 刷新当前目录
-  const crumbRow = el('div', 'row');
-  crumbRow.style.flexWrap = 'wrap';
-  browse.append(crumbRow);
-
-  // 列表状态（加载 / 空 / 错误）与文件列表
-  const listState = el('div', null);
-  const listEl = el('div', 'list');
-  browse.append(listState, listEl);
-
-  /* ===================== 渲染：网盘选择 ===================== */
-  function renderPlatforms() {
-    platformWrap.replaceChildren();
-    if (state.platformsLoading) {
-      platformWrap.append(loadingBlock('正在检测网盘登录状态…'));
-      return;
-    }
-    if (state.platformsError) {
-      const box = el('div', 'card stack');
-      box.append(el('div', 'err', state.platformsError));
-      const actions = el('div', 'row');
-      actions.append(button('重试', 'btn btn-outline btn-sm', () => loadPlatforms()));
-      box.append(actions);
-      platformWrap.append(box);
-      return;
-    }
-    if (!state.platforms.length) {
-      const box = el('div', 'card stack');
-      box.append(el('div', 'hint', '没有读取到网盘，点右上角「刷新」重试。'));
-      platformWrap.append(box);
-      return;
-    }
-    state.platforms.forEach((platform) => platformWrap.append(platformChip(platform)));
+  /* ---------------- 小工具 ---------------- */
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
   }
-
-  function platformChip(platform) {
-    const active = Boolean(state.current && state.current.id === platform.id);
-    const unsupported = BROWSE_UNSUPPORTED.has(platform.id);
-    const chip = button(platform.label, 'chip ' + (active ? 'chip-primary' : 'chip-outline'));
-    chip.style.cursor = 'pointer';
-    chip.dataset.platform = platform.id;
-    chip.setAttribute('aria-pressed', active ? 'true' : 'false');
-    if (active) chip.style.border = '0';
-    if (!platform.logged_in) chip.style.opacity = '0.72';
-    chip.title = platform.logged_in
-      ? `已登录${platform.nickname ? '：' + platform.nickname : ''}`
-      : '未登录，请到「设置 → 账号」登录';
-    // 登录状态圆点（已登录绿点 / 未登录灰点）
-    const dot = el('span');
-    dot.style.cssText =
-      'width:6px;height:6px;border-radius:50%;flex:none;background:' +
-      (platform.logged_in ? (active ? 'var(--primary)' : 'var(--success)') : 'var(--outline)') +
-      ';';
-    chip.prepend(dot);
-    if (unsupported) chip.title += '（个人盘浏览暂未接入）';
-    chip.addEventListener('click', () => pickPlatform(platform));
-    return chip;
-  }
-
-  /* ===================== 渲染：浏览区 ===================== */
-  function renderBrowse() {
-    const hasCurrent = Boolean(state.current);
-    browse.style.display = hasCurrent ? 'flex' : 'none';
-    const oldEmpty = host.querySelector('.empty-state');
-    if (oldEmpty) oldEmpty.remove();
-
-    if (!hasCurrent) {
-      const empty = emptyState(
-        '选择一个已登录的网盘开始浏览',
-        '个人盘文件会显示在这里，支持进入子文件夹、下载、重命名与删除。',
-        ICON_CLOUD,
-      );
-      host.append(empty);
-      listState.replaceChildren();
-      listEl.replaceChildren();
-      listEl.style.display = 'none';
-      return;
-    }
-    platformTitle.textContent = state.current.label;
-    accountHint.textContent = state.current.nickname
-      ? `已登录：${state.current.nickname}`
-      : '已登录';
-    renderCrumb();
-    renderList();
-  }
-
-  function renderCrumb() {
-    crumbRow.replaceChildren();
-    const up = button('↑ 上一级', 'btn btn-outline btn-xs', () => goUp());
-    up.disabled = state.path.length === 0;
-    crumbRow.append(up);
-
-    const crumb = el('div', 'row grow');
-    crumb.style.flexWrap = 'wrap';
-    crumb.style.gap = '2px';
-    crumb.append(crumbLink('根目录', () => goLevel(0)));
-    state.path.forEach((segment, index) => {
-      crumb.append(el('span', 'hint', '/'));
-      crumb.append(crumbLink(segment.name, () => goLevel(index + 1)));
+  function button(label, cls, onClick) {
+    const b = el('button', cls, label);
+    b.type = 'button';
+    if (onClick) b.addEventListener('click', (e) => {
+      e.preventDefault();
+      onClick(e);
     });
-    crumbRow.append(crumb);
-
-    const reload = button('刷新', 'btn btn-ghost btn-xs', () => loadDir(currentToken()));
-    reload.disabled = state.filesLoading;
-    crumbRow.append(reload);
+    return b;
+  }
+  function errText(err) {
+    const raw = err && err.message ? err.message : String(err || '');
+    return raw.replace(/^Error:\s*/, '').trim() || '未知错误';
+  }
+  function toast(msg, type = 'info', ms) {
+    if (ui && ui.toast) ui.toast(msg, type, ms || 2600);
+  }
+  function fmtSize(n) {
+    const v = Number(n || 0);
+    if (!v) return '';
+    const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let x = v;
+    while (x >= 1024 && i < u.length - 1) {
+      x /= 1024;
+      i += 1;
+    }
+    return x.toFixed(1) + ' ' + u[i];
+  }
+  function loadingBlock(text) {
+    const d = el('div', 'loading-block');
+    d.innerHTML = '<span class="spinner"></span>';
+    d.append(el('span', null, text || '加载中…'));
+    return d;
+  }
+  function emptyState(title, sub) {
+    const d = el('div', 'empty-state');
+    d.append(el('div', 'empty-title', title));
+    if (sub) d.append(el('div', 'empty-sub', sub));
+    return d;
+  }
+  function errorCard(message, onRetry) {
+    const c = el('div', 'card stack');
+    c.append(el('div', 'err', message));
+    if (onRetry) c.append(button('重试', 'btn btn-sm btn-outline', onRetry));
+    return c;
+  }
+  function rowBetween() {
+    return el('div', 'row-between');
+  }
+  function settings() {
+    return state.settings || {};
+  }
+  function activeAccountFor(platform) {
+    const p = view.platforms.find((x) => x.id === platform);
+    return p || null;
   }
 
-  function crumbLink(label, onClick) {
-    const node = button(label, 'btn btn-ghost btn-xs', onClick);
-    node.style.padding = '3px 8px';
-    node.style.maxWidth = '160px';
-    node.style.overflow = 'hidden';
-    node.style.textOverflow = 'ellipsis';
-    node.style.whiteSpace = 'nowrap';
-    node.title = label;
-    return node;
+  /* ---------------- 平台/账号加载 ---------------- */
+  async function loadPlatforms() {
+    view.loading = true;
+    render();
+    try {
+      const list = await invoke('cloud_platforms');
+      const arr = Array.isArray(list) ? list : [];
+      view.platforms = arr.length ? arr : FALLBACK.map((f) => ({ ...f, logged_in: false, nickname: '' }));
+    } catch (_) {
+      view.platforms = FALLBACK.map((f) => ({ ...f, logged_in: false, nickname: '' }));
+    } finally {
+      view.loading = false;
+      render();
+    }
   }
 
-  function renderList() {
-    listState.replaceChildren();
-    listEl.replaceChildren();
-    // 列表容器本身带边框：没有文件时隐藏，避免空列表显示成一条横线
-    listEl.style.display =
-      !state.filesLoading && !state.filesError && state.files.length ? 'flex' : 'none';
-    if (state.filesLoading) {
-      listState.append(loadingBlock('正在读取目录…'));
-      return;
-    }
-    if (state.filesError) {
-      listState.append(errorCard(state.filesError, () => loadDir(currentToken())));
-      return;
-    }
-    if (!state.files.length) {
-      listState.append(
-        emptyState(
-          state.path.length ? '这个文件夹是空的' : '这个网盘的根目录是空的',
-          '可以返回上一级，或点「刷新」再看一次。',
-        ),
-      );
-      return;
-    }
-    state.files.forEach((file) => listEl.append(fileRow(file)));
+  /* ---------------- 个人盘浏览 ---------------- */
+  async function selectPlatform(id) {
+    view.selected = id;
+    view.stack = [];
+    view.files = [];
+    view.error = '';
+    render();
+    await loadDir('0');
   }
 
-  function fileRow(file) {
-    const isDir = Boolean(file.dir ?? file.isdir);
-    const name = file.file_name || file.fname || '(未命名)';
+  async function loadDir(dirToken) {
+    if (!view.selected) return;
+    view.dirLoading = true;
+    view.error = '';
+    render();
+    try {
+      const files = await invoke('cloud_list', {
+        platform: view.selected,
+        dirToken: dirToken || '0',
+      });
+      view.files = Array.isArray(files) ? files : [];
+    } catch (err) {
+      view.error = errText(err);
+    } finally {
+      view.dirLoading = false;
+      render();
+    }
+  }
+
+  function enterDir(file) {
+    view.stack.push({ fid: String(file.fid), name: String(file.file_name || '未命名') });
+    loadDir(view.stack[view.stack.length - 1].fid);
+  }
+  function goUp() {
+    if (!view.stack.length) return;
+    view.stack.pop();
+    const fid = view.stack.length ? view.stack[view.stack.length - 1].fid : '0';
+    loadDir(fid);
+  }
+  function goRoot() {
+    view.stack = [];
+    loadDir('0');
+  }
+  function currentDirToken() {
+    return view.stack.length ? view.stack[view.stack.length - 1].fid : '0';
+  }
+
+  async function downloadFile(file) {
+    try {
+      const name = String(file.file_name || '未命名');
+      await invoke('cloud_download', {
+        platform: view.selected,
+        fid: String(file.fid),
+        fileName: name,
+        saveDir: String(settings().save_dir || ''),
+        engine: String(settings().engine || 'builtin'),
+        threads: Number(settings().threads || 8),
+      });
+      toast('已加入下载队列：' + name, 'success');
+    } catch (err) {
+      toast('下载失败：' + errText(err), 'error', 4000);
+    }
+  }
+
+  async function deleteFile(file) {
+    const name = String(file.file_name || '未命名');
+    const ok = await ui.dialog({
+      title: '删除文件',
+      body: '确定删除「' + name + '」？此操作不可恢复。',
+      confirmText: '删除',
+    });
+    if (!ok) return;
+    try {
+      await invoke('cloud_delete', { platform: view.selected, fid: String(file.fid) });
+      toast('已删除：' + name, 'success');
+      loadDir(currentDirToken());
+    } catch (err) {
+      toast('删除失败：' + errText(err), 'error', 4000);
+    }
+  }
+
+  async function renameFile(file) {
+    const name = String(file.file_name || '未命名');
+    const next = await ui.prompt({ title: '重命名', label: '新文件名', value: name });
+    if (!next || next === name) return;
+    try {
+      await invoke('cloud_rename', { platform: view.selected, fid: String(file.fid), newName: next });
+      toast('已重命名', 'success');
+      loadDir(currentDirToken());
+    } catch (err) {
+      toast('重命名失败：' + errText(err), 'error', 4000);
+    }
+  }
+
+  /* ---------------- 账号：网页登录 ---------------- */
+  function loginLabel(platform) {
+    const p = view.platforms.find((x) => x.id === platform);
+    return p ? p.label : platform;
+  }
+
+  async function startLogin(platformId) {
+    if (pendingLogin) {
+      toast('请先完成或取消当前登录', 'info');
+      return;
+    }
+    try {
+      const sessionId = await invoke('login_start', { platform: platformId });
+      pendingLogin = { platform: platformId, sessionId, statusText: '等待在登录窗口完成登录…' };
+      toast('已打开' + loginLabel(platformId) + '登录窗口', 'info');
+      render();
+      schedulePoll();
+    } catch (err) {
+      toast('打开登录窗口失败：' + errText(err), 'error', 4000);
+    }
+  }
+
+  function schedulePoll() {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(pollOnce, 1000);
+  }
+
+  async function pollOnce() {
+    pollTimer = 0;
+    const session = pendingLogin;
+    if (!session || !view.host || !view.host.isConnected) return;
+    try {
+      const result = await invoke('login_poll', {
+        platform: session.platform,
+        sessionId: session.sessionId,
+      });
+      const status = result && result.status;
+      if (status === 'waiting') {
+        session.statusText = '等待在登录窗口完成登录…';
+        render();
+        schedulePoll();
+        return;
+      }
+      if (status === 'logged_in') {
+        pendingLogin = null;
+        const cookie = String((result && result.cookie) || '').trim();
+        if (cookie) {
+          try {
+            await invoke('account_save', {
+              platform: session.platform,
+              nickname: loginLabel(session.platform) + '账号',
+              cookie,
+              accessToken: '',
+            });
+          } catch (_) {
+            /* 后端可能自行落库，忽略 */
+          }
+        }
+        toast('登录成功，账号已保存', 'success');
+        await loadPlatforms();
+        return;
+      }
+      // failed / closed
+      pendingLogin = null;
+      toast(status === 'failed' ? '登录失败，请重试' : '登录窗口已关闭，登录已取消', 'error');
+      await loadPlatforms();
+    } catch (err) {
+      if (!pendingLogin) return;
+      toast('读取登录状态失败：' + errText(err), 'error');
+      pendingLogin = null;
+      try {
+        await invoke('login_cancel', { sessionId: session.sessionId });
+      } catch (_) {}
+      render();
+    }
+  }
+
+  async function cancelLogin() {
+    const session = pendingLogin;
+    if (!session) return;
+    pendingLogin = null;
+    if (pollTimer) {
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+    }
+    try {
+      await invoke('login_cancel', { sessionId: session.sessionId });
+    } catch (_) {
+      /* 用户可能已手动关窗 */
+    }
+    toast('已取消登录', 'info');
+    render();
+  }
+
+  async function removeAccount(platformId) {
+    const ok = await ui.dialog({
+      title: '删除账号',
+      body: '确定删除「' + loginLabel(platformId) + '」的账号？',
+      confirmText: '删除',
+    });
+    if (!ok) return;
+    try {
+      await invoke('account_remove', { platform: platformId });
+      toast('账号已删除', 'success');
+      await loadPlatforms();
+    } catch (err) {
+      toast('删除失败：' + errText(err), 'error');
+    }
+  }
+
+  /* ---------------- 渲染 ---------------- */
+  function render() {
+    const host = view.host;
+    if (!host || !host.isConnected) return;
+    host.replaceChildren();
+
+    const head = el('div', 'page-head');
+    const box = el('div', 'grow');
+    box.append(el('h1', 'page-title', '云盘'));
+    box.append(el('div', 'page-sub', '账号登录与个人盘浏览'));
+    head.append(box);
+    head.append(button('刷新', 'btn btn-sm btn-ghost', () => {
+      loadPlatforms();
+      if (view.selected) loadDir(currentDirToken());
+    }));
+    host.append(head);
+
+    // 账号面板
+    host.append(buildAccountsPanel());
+    // 个人盘浏览
+    host.append(buildBrowser());
+  }
+
+  function buildAccountsPanel() {
+    const card = el('div', 'card stack');
+    const headRow = el('div', 'row-between');
+    headRow.append(el('div', 'section-title', '网盘账号'));
+    const foldBtn = button(view.accountsOpen ? '收起' : '展开', 'btn btn-ghost btn-xs', () => {
+      view.accountsOpen = !view.accountsOpen;
+      render();
+    });
+    headRow.append(foldBtn);
+    card.append(headRow);
+
+    if (!view.accountsOpen) return card;
+
+    if (view.loading) {
+      card.append(loadingBlock('读取账号…'));
+      return card;
+    }
+
+    view.platforms.forEach((platform) => {
+      const row = el('div', 'list-row');
+      const main = el('div', 'list-row-main');
+      const titleRow = el('div', 'row');
+      titleRow.append(el('div', 'list-row-title', platform.label || platform.id));
+      if (platform.logged_in) {
+        titleRow.append(el('span', 'badge badge-ok', '已登录'));
+      }
+      main.append(titleRow);
+      const sub = el('div', 'list-row-sub');
+      if (pendingLogin && pendingLogin.platform === platform.id) {
+        sub.textContent = pendingLogin.statusText;
+      } else if (platform.logged_in) {
+        sub.textContent = platform.nickname || '账号已保存';
+      } else {
+        sub.textContent = '未登录';
+      }
+      main.append(sub);
+      row.append(main);
+
+      const actions = el('div', 'row');
+      if (pendingLogin && pendingLogin.platform === platform.id) {
+        actions.append(button('取消登录', 'btn btn-sm btn-outline', cancelLogin));
+      } else {
+        actions.append(button(platform.logged_in ? '重新登录' : '网页登录', 'btn btn-sm btn-outline', () => {
+          startLogin(platform.id);
+        }));
+        if (platform.logged_in) {
+          actions.append(button('删除', 'btn btn-sm btn-ghost', () => removeAccount(platform.id)));
+        }
+      }
+      row.append(actions);
+      card.append(row);
+    });
+
+    card.append(el('div', 'hint', '提示：登录窗口弹出后可在其中完成登录；若不想登录，点「取消登录」或直接关闭登录窗口。'));
+    return card;
+  }
+
+  function buildBrowser() {
+    const card = el('div', 'card stack');
+    const title = el('div', 'row-between');
+    title.append(el('div', 'section-title', '个人盘'));
+    if (view.selected) {
+      title.append(button('返回根目录', 'btn btn-ghost btn-xs', goRoot));
+    }
+    card.append(title);
+
+    // 平台选择
+    const chips = el('div', 'chips');
+    view.platforms.forEach((platform) => {
+      const chip = button(platform.label || platform.id, 'chip' + (view.selected === platform.id ? ' chip-primary' : ' chip-outline'), () => {
+        if (!platform.logged_in) {
+          toast('请先登录「' + (platform.label || platform.id) + '」', 'info');
+          startLogin(platform.id);
+          return;
+        }
+        if (view.selected !== platform.id) selectPlatform(platform.id);
+      });
+      if (!platform.logged_in) chip.classList.add('chip-dim');
+      chips.append(chip);
+    });
+    card.append(chips);
+
+    if (!view.selected) {
+      card.append(emptyState('选择一个已登录的网盘', '账号登录后可浏览个人盘文件'));
+      return card;
+    }
+
+    // 面包屑
+    const crumbs = el('div', 'crumbs');
+    crumbs.append(button('根目录', 'crumb' + (view.stack.length ? '' : ' current'), goRoot));
+    view.stack.forEach((item, index) => {
+      crumbs.append(el('span', 'crumb-sep', '/'));
+      const isLast = index === view.stack.length - 1;
+      crumbs.append(button(item.name, 'crumb' + (isLast ? ' current' : ''), () => {
+        if (!isLast) {
+          view.stack = view.stack.slice(0, index + 1);
+          loadDir(currentDirToken());
+        }
+      }));
+    });
+    if (view.stack.length) {
+      crumbs.append(button('↑ 上级', 'btn btn-ghost btn-xs', goUp));
+    }
+    card.append(crumbs);
+
+    if (view.dirLoading) {
+      card.append(loadingBlock('读取目录…'));
+    } else if (view.error) {
+      card.append(errorCard('读取失败：' + view.error, () => loadDir(currentDirToken())));
+    } else if (!view.files.length) {
+      card.append(emptyState('这个目录是空的', view.stack.length ? '点「↑ 上级」返回' : '换一个网盘试试'));
+    } else {
+      view.files.forEach((file) => card.append(buildFileRow(file)));
+    }
+    return card;
+  }
+
+  function buildFileRow(file) {
+    const isDir = !!file.dir;
+    const name = String(file.file_name || '未命名');
     const row = el('div', 'list-row');
-
-    const iconBox = el('span');
-    iconBox.style.cssText =
-      'flex:none;width:20px;height:20px;display:inline-flex;color:var(--primary);opacity:.9;';
-    iconBox.innerHTML = isDir ? ICON_FOLDER : ICON_FILE;
-    row.append(iconBox);
-
     const main = el('div', 'list-row-main');
-    const title = el('div', 'list-row-title', name);
-    title.title = name;
-    const sub = el('div', 'list-row-sub');
-    const size = file.size ?? file.fsize;
-    sub.append(el('span', null, isDir ? '文件夹' : size == null ? '文件' : fmtSize(size)));
-    main.append(title, sub);
+    main.append(el('div', 'list-row-title', name));
+    main.append(el('div', 'list-row-sub', isDir ? '目录' : fmtSize(file.size) + ' · ' + (file.fid || '')));
     row.append(main);
 
     const actions = el('div', 'row');
-    actions.style.gap = '4px';
     if (isDir) {
-      actions.append(button('进入', 'btn btn-outline btn-xs', () => enterDir(file)));
+      actions.append(button('进入', 'btn btn-sm btn-outline', () => enterDir(file)));
     } else {
-      const download = button('下载', 'btn btn-outline btn-xs');
-      download.addEventListener('click', () => downloadFile(file, download));
-      actions.append(download);
+      actions.append(button('下载', 'btn btn-sm', () => downloadFile(file)));
     }
-    actions.append(button('重命名', 'btn btn-ghost btn-xs', () => renameFile(file)));
-    const remove = button('删除', 'btn btn-ghost btn-xs', () => deleteFile(file));
-    remove.style.color = 'var(--error)';
-    actions.append(remove);
+    actions.append(button('删除', 'btn btn-sm btn-ghost', () => deleteFile(file)));
+    if (!isDir) actions.append(button('重命名', 'btn btn-sm btn-ghost', () => renameFile(file)));
     row.append(actions);
     return row;
   }
 
-  /* ===================== 数据加载 ===================== */
-  async function loadPlatforms() {
-    state.platformsLoading = true;
-    state.platformsError = '';
-    renderPlatforms();
-    try {
-      const list = await invoke('cloud_platforms');
-      if (!mounted()) return;
-      state.platforms = (Array.isArray(list) ? list : []).map(normalizePlatform);
-      // 当前浏览的网盘登录态可能已失效：退回网盘列表
-      if (state.current) {
-        const fresh = state.platforms.find((item) => item.id === state.current.id);
-        if (!fresh || !fresh.logged_in) {
-          const label = state.current.label;
-          state.current = null;
-          state.path = [];
-          state.files = [];
-          toast(`${label} 的登录状态已失效，请重新登录`, 'error');
-        } else {
-          if (!fresh.nickname) fresh.nickname = state.current.nickname;
-          state.current = fresh;
-        }
-      }
-    } catch (err) {
-      if (!mounted()) return;
-      state.platforms = [];
-      state.platformsError = '读取网盘列表失败：' + errText(err);
-    } finally {
-      if (mounted()) {
-        state.platformsLoading = false;
-        renderPlatforms();
-        renderBrowse();
-      }
+  /* ---------------- 页面入口 ---------------- */
+  function renderCloud(host) {
+    view.host = host;
+    if (!view.platforms.length) {
+      loadPlatforms();
+    } else {
+      render();
     }
+    // 从别的页面回来时，如果还有未完成的登录，继续轮询
+    if (pendingLogin && !pollTimer) schedulePoll();
   }
 
-  async function loadDir(token) {
-    if (!state.current) return;
-    const platformId = state.current.id;
-    state.filesLoading = true;
-    state.filesError = '';
-    state.files = [];
-    renderList();
-    try {
-      const list = await invoke('cloud_list', { platform: platformId, dirToken: token });
-      if (!mounted() || !state.current || state.current.id !== platformId) return;
-      state.files = Array.isArray(list) ? list : [];
-    } catch (err) {
-      if (!mounted() || !state.current || state.current.id !== platformId) return;
-      state.filesError = '读取目录失败：' + errText(err);
-    } finally {
-      if (mounted() && state.current && state.current.id === platformId) {
-        state.filesLoading = false;
-        renderList();
-        renderCrumb();
-      }
-    }
-  }
-
-  async function refreshAll() {
-    refreshBtn.disabled = true;
-    try {
-      await loadPlatforms();
-      if (state.current) await loadDir(currentToken());
-      if (mounted()) toast('已刷新', 'success');
-    } finally {
-      refreshBtn.disabled = false;
-    }
-  }
-
-  /* ===================== 交互 ===================== */
-  function pickPlatform(platform) {
-    if (!platform.logged_in) {
-      toast(`${platform.label} 尚未登录，请先到「设置 → 账号」完成登录`, 'error');
-      return;
-    }
-    if (BROWSE_UNSUPPORTED.has(platform.id)) {
-      toast(`${platform.label} 的个人盘浏览尚未接入，暂时只能登录保存账号`, 'info');
-      return;
-    }
-    if (state.current && state.current.id === platform.id) return;
-    state.current = platform;
-    // 同步全局共享的网盘标识（app.js 的 state.platform，其他页面可参考）
-    if (window.Yunx.state) window.Yunx.state.platform = platform.id;
-    state.path = [];
-    state.files = [];
-    state.filesError = '';
-    renderPlatforms();
-    renderBrowse();
-    loadDir(ROOT_TOKEN);
-  }
-
-  function closePlatform() {
-    state.current = null;
-    state.path = [];
-    state.files = [];
-    state.filesError = '';
-    state.filesLoading = false;
-    renderPlatforms();
-    renderBrowse();
-  }
-
-  function currentToken() {
-    return state.path.length ? state.path[state.path.length - 1].token : ROOT_TOKEN;
-  }
-
-  function enterDir(file) {
-    const token = file.fid;
-    if (!token) {
-      toast('这个目录没有可用的 fid，无法进入', 'error');
-      return;
-    }
-    state.path.push({ name: file.file_name || file.fname || '目录', token });
-    renderCrumb();
-    loadDir(token);
-  }
-
-  function goLevel(level) {
-    if (level < 0 || level > state.path.length) return;
-    state.path = state.path.slice(0, level);
-    renderCrumb();
-    loadDir(currentToken());
-  }
-
-  function goUp() {
-    if (!state.path.length) return;
-    goLevel(state.path.length - 1);
-  }
-
-  async function downloadFile(file, trigger) {
-    const name = file.file_name || file.fname || '';
-    const settings = currentSettings();
-    const original = trigger.textContent;
-    trigger.disabled = true;
-    trigger.textContent = '加入中…';
-    try {
-      await invoke('cloud_download', {
-        platform: state.current.id,
-        fid: file.fid,
-        fileName: name,
-        saveDir: settings.saveDir,
-        engine: settings.engine,
-        threads: settings.threads,
-      });
-      toast(`「${name}」已加入下载队列`, 'success');
-      trigger.textContent = '已加入';
-      window.setTimeout(() => {
-        if (trigger.isConnected) {
-          trigger.disabled = false;
-          trigger.textContent = original;
-        }
-      }, 1500);
-    } catch (err) {
-      trigger.disabled = false;
-      trigger.textContent = original;
-      toast(`下载「${name}」失败：${errText(err)}`, 'error');
-    }
-  }
-
-  function deleteFile(file) {
-    const name = file.file_name || file.fname || '';
-    // body 用 DOM 节点：文件名里的 < > 等字符不会被当成 HTML
-    const body = el('div');
-    body.textContent = `确定要从网盘删除「${name}」吗？删除后不可恢复。`;
-    window.Yunx.ui
-      .dialog({
-        title: '删除确认',
-        body,
-        confirmText: '删除',
-        danger: true,
-      })
-      .then(async (confirmed) => {
-        if (!confirmed || !state.current) return;
-        try {
-          await invoke('cloud_delete', { platform: state.current.id, fid: file.fid });
-          toast(`已删除「${name}」`, 'success');
-          if (mounted()) loadDir(currentToken());
-        } catch (err) {
-          toast('删除失败：' + errText(err), 'error');
-        }
-      });
-  }
-
-  async function renameFile(file) {
-    const oldName = file.file_name || file.fname || '';
-    let newName = null;
-    try {
-      newName = await window.Yunx.ui.prompt({
-        title: '重命名',
-        label: '新文件名',
-        value: oldName,
-        placeholder: '输入新的文件名',
-        confirmText: '重命名',
-      });
-    } catch (_) {
-      return;
-    }
-    const next = String(newName || '').trim();
-    if (!next || next === oldName || !state.current) return;
-    try {
-      await invoke('cloud_rename', {
-        platform: state.current.id,
-        fid: file.fid,
-        newName: next,
-      });
-      toast(`已重命名为「${next}」`, 'success');
-      if (mounted()) loadDir(currentToken());
-    } catch (err) {
-      toast('重命名失败：' + errText(err), 'error');
-    }
-  }
-
-  /* ===================== 启动 ===================== */
-  renderPlatforms();
-  renderBrowse();
-  loadPlatforms();
-}
-
-window.Yunx.router.register('cloud', renderCloud);
+  router.register('cloud', renderCloud);
+  return { renderCloud };
+})();

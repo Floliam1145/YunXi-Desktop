@@ -398,11 +398,22 @@ async fn login_start(
     let session_id = hub.start(&platform);
     let label = format!("login-{}", session_id);
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
+    let win = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
         .title(format!("登录 - {platform}"))
         .inner_size(480.0, 720.0)
+        .decorations(true) // 显式系统标题栏（用户可用 X 关闭）
+        .center()
+        .focused(true)
         .build()
         .map_err(|e| e.to_string())?;
+    // 用户手动关闭登录窗口：结束会话，前端轮询会收到 closed
+    let hub2 = hub.inner().clone();
+    let label2 = label.clone();
+    win.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            hub2.cancel(&label2.trim_start_matches("login-").to_string());
+        }
+    });
     Ok(session_id)
 }
 
@@ -592,11 +603,21 @@ fn main() {
   try {
     const nav = document.querySelectorAll('[data-tab]');
     const tabs = Array.from(nav).map(n => n.dataset.tab).join(',');
+    // 云盘页（含账号面板）与设置页二级菜单
+    window.Yunx.router.go('cloud');
+    await new Promise(r => setTimeout(r, 1500));
+    const cloudText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    window.Yunx.router.go('settings');
+    await new Promise(r => setTimeout(r, 800));
+    // 点击一级分区「下载」进入二级
+    const entry = Array.from(document.querySelectorAll('.settings-entry')).find(n => /下载/.test(n.innerText));
+    if (entry) { entry.click(); await new Promise(r => setTimeout(r, 600)); }
+    const settingsText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
     const pages = [];
     for (const t of ['resolve','download','cloud','settings','about']) {
       try { window.Yunx.router.go(t); await new Promise(r=>setTimeout(r,600)); pages.push(t+':'+((document.getElementById('page')?.innerText||'').replace(/\s+/g,' ').trim().slice(0,120))); } catch(e){ pages.push(t+':ERR '+e); }
     }
-    await window.__TAURI__.core.invoke('selftest_report', { list: ('TABS['+tabs+'] PAGES['+pages.join(' | ')+']').slice(0,1500), err: '' });
+    await window.__TAURI__.core.invoke('selftest_report', { list: ('TABS['+tabs+'] CLOUD['+cloudText+'] SETTINGS2['+settingsText+'] PAGES['+pages.join(' | ')+']').slice(0,2200), err: '' });
   } catch (e) {
     try { await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'selftest js error: ' + e }); } catch (_) {}
   }
