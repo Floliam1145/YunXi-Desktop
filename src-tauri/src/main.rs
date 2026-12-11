@@ -445,6 +445,15 @@ fn account_save(
 
 // ---------------- 登录（WebView 登录窗口 + Cookie 抓取） ----------------
 
+/// 关闭内嵌的登录 webview（登录成功/取消/失败时调用）。
+fn close_login_webview(app: &tauri::AppHandle) {
+    if let Some(wv) = app.get_webview("login-webview") {
+        let _ = wv.close();
+    }
+}
+
+/// 网页登录：在**主窗口内**内嵌一个浏览器视图加载登录页（不是弹窗），
+/// 登录完成由 login_poll 读取该 webview 的 Cookie 自动识别并移除视图。
 #[tauri::command]
 async fn login_start(
     app: tauri::AppHandle,
@@ -453,28 +462,18 @@ async fn login_start(
 ) -> Result<String, String> {
     let up = platform.to_uppercase();
     let url = yunx_core::login::login_url(&up).ok_or("该平台不支持网页登录")?;
+    close_login_webview(&app);
     let session_id = hub.start(&platform);
-    let label = format!("login-{}", session_id);
+    let window = app.get_window("main").ok_or("主窗口不存在")?;
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    let win = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
-        .title(format!("网盘登录 - {platform}（登录后自动关闭）"))
-        .inner_size(760.0, 700.0) // 独立的登录窗口（比主窗口宽有限，避免覆盖感）
-        .decorations(true) // 显式系统标题栏（用户可用 X 关闭）
-        .center()
-        .focused(true)
-        .build()
+    let builder = tauri::webview::WebviewBuilder::new(
+        "login-webview",
+        tauri::WebviewUrl::External(parsed),
+    );
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    window
+        .add_child(builder, tauri::LogicalPosition::new(0.0, 0.0), size)
         .map_err(|e| e.to_string())?;
-    // 用户手动关闭登录窗口：结束会话，前端轮询会收到 closed
-    let hub2 = hub.inner().clone();
-    let label2 = label.clone();
-    win.on_window_event(move |event| {
-        if matches!(
-            event,
-            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-        ) {
-            hub2.cancel(&label2.trim_start_matches("login-").to_string());
-        }
-    });
     Ok(session_id)
 }
 
@@ -485,38 +484,31 @@ async fn login_poll(
     platform: String,
     session_id: String,
 ) -> Result<serde_json::Value, String> {
-    let label = format!("login-{}", session_id);
-    // 1) hub 终态优先：用户已取消登录 / 窗口关闭事件已把会话置终态
+    // 1) hub 终态优先
     if let Some(s) = hub.poll(&session_id) {
         if !s.status.is_waiting() {
-            if let Some(win) = app.get_webview_window(&label) {
-                let _ = win.close();
-            }
+            close_login_webview(&app);
             return Ok(serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie }));
         }
     }
-    // 2) 窗口存在：只有在可见时读 cookie（不可见=用户已关闭但 Tauri 尚未销毁）
-    if let Some(win) = app.get_webview_window(&label) {
-        if win.is_visible().unwrap_or(false) {
-            if let Ok(cookies) = win.cookies() {
-                let up = platform.to_uppercase();
-                let cookie_str = cookies
-                    .iter()
-                    .map(|c| format!("{}={}", c.name(), c.value()))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
-                    hub.complete(&session_id, cookie_str.clone());
-                    let _ = win.close();
-                    return Ok(serde_json::json!({ "status": "logged_in", "cookie": cookie_str }));
-                }
+    // 2) 内嵌 webview 存在：读 Cookie 判定登录态
+    if let Some(wv) = app.get_webview("login-webview") {
+        if let Ok(cookies) = wv.cookies() {
+            let up = platform.to_uppercase();
+            let cookie_str = cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
+                hub.complete(&session_id, cookie_str.clone());
+                close_login_webview(&app);
+                return Ok(serde_json::json!({ "status": "logged_in", "cookie": cookie_str }));
             }
-            return Ok(serde_json::json!({ "status": "waiting", "cookie": "" }));
         }
-        hub.cancel(&session_id);
-        return Ok(serde_json::json!({ "status": "closed", "cookie": "" }));
+        return Ok(serde_json::json!({ "status": "waiting", "cookie": "" }));
     }
-    // 3) 窗口不存在 = 已关闭
+    // 3) webview 已不在 = 已关闭
     hub.cancel(&session_id);
     Ok(serde_json::json!({ "status": "closed", "cookie": "" }))
 }
@@ -527,9 +519,7 @@ async fn login_cancel(
     hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
     session_id: String,
 ) -> Result<(), String> {
-    if let Some(win) = app.get_webview_window(&format!("login-{}", session_id)) {
-        let _ = win.close();
-    }
+    close_login_webview(&app);
     hub.cancel(&session_id);
     Ok(())
 }
