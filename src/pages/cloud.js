@@ -172,7 +172,6 @@ const ACCOUNTS = (() => {
     view.selected = platform.id;
     view.stack = [];
     view.files = [];
-    render();
     await loadDir('0');
   }
 
@@ -800,9 +799,14 @@ const ACCOUNTS = (() => {
     if (!host || !host.isConnected) return;
     host.replaceChildren();
     host.classList.remove('page-enter', 'browse-in', 'browse-back');
-    if (view.navAnim === 'in') host.classList.add('browse-in');
-    else if (view.navAnim === 'back') host.classList.add('browse-back');
-    view.navAnim = null;
+    // 目录加载中先不播动画，等最终内容渲染时再播（否则动画浪费在 loading 占位上）
+    if (!view.dirLoading && view.navAnim === 'in') {
+      host.classList.add('browse-in');
+      view.navAnim = null;
+    } else if (!view.dirLoading && view.navAnim === 'back') {
+      host.classList.add('browse-back');
+      view.navAnim = null;
+    }
     if (view.mode === 'browse') renderBrowse(host);
     else renderList(host);
     // 菜单打开时：点页面其它位置关闭
