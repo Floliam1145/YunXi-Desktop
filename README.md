@@ -17,9 +17,12 @@ Kotlin 版功能完整、持续可用；本仓只验证一条最小闭环，跑�
 - [x] Tauri 窗口实际运行 + 前端页面加载（2026-12-11 验证，「云析 RS」窗口正常）
 - [x] `yunx-core` 提供 lib target，CLI 与 Tauri 壳共享同一套实现
 - [x] 单元测试：parse_share_url / github parse（8 个用例）
-- [ ] 真实跑通一次夸克 transfer 全链路（转存 → 取链 → 下载，需登录 Cookie）
-- [ ] aria2 接管
-- [ ] 打包体积/启动时间对比
+- [x] 前端闭环：目录导航、下载进度条、引擎选择（内置/aria2）
+- [x] 转存全链路代码就绪（唯一子目录 → 转存 → 轮询 → save_as 取 fid → 取链 → 下载 → 清理）
+- [x] aria2 引擎接管（CLI `--aria2` + 前端下拉；1.37.0 实测下载通）
+- [x] release 构建通过（`yunx-desktop-rs.exe` 12.2 MB；Kotlin 版含 JRE 100 MB+）
+- [ ] 真实跑通一次夸克 transfer 全链路（需登录 Cookie，用到再验证）
+- [ ] 多线程分片下载、其余 11 个网盘（下阶段迭代）
 
 ## 用法
 
