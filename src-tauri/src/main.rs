@@ -14,7 +14,7 @@ struct QuarkFile {
 #[tauri::command]
 async fn quark_list(share_url: String, cookie: String) -> Result<Vec<QuarkFile>, String> {
     let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
-    let files = yunx_core::quark::list_share(&share, &cookie)
+    let files = yunx_core::quark::list_share(&share, &cookie, "0")
         .await
         .map_err(|e| e.to_string())?;
     Ok(files

@@ -1,8 +1,5 @@
-mod download;
-mod github;
-mod quark;
-
 use anyhow::Result;
+use yunx_core::{download, github, quark};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -58,10 +55,11 @@ async fn main() -> Result<()> {
             println!("url_len={} url_head={}", url.len(), &url[..url.len().min(80)]);
         }
         Some("transfer") => {
-            let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx transfer <share-url> <cookie> <subdir_fid> <file_index>"))?;
+            let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]"))?;
             let cookie = args.get(3).ok_or_else(|| anyhow::anyhow!("missing cookie"))?;
             let dir = args.get(4).cloned().unwrap_or_else(|| "0".to_string());
             let idx: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let save_dir = args.get(6).cloned();
             let share = quark::parse_share_url(link)?;
             let (token, files) = quark::list_share_with_token(&share, cookie, &dir).await?;
             let file = files.get(idx).ok_or_else(|| anyhow::anyhow!("index out of range"))?;
@@ -75,13 +73,22 @@ async fn main() -> Result<()> {
             println!("3/4 等待完成…");
             quark::wait_save_task(&task, cookie).await?;
             println!("4/4 个人盘取链…");
-            let mine = quark::list_my_files(cookie, &temp).await?;
-            let saved = mine
-                .iter()
-                .find(|f| f.file_name == file.file_name)
-                .ok_or_else(|| anyhow::anyhow!("转存后在临时目录里没找到 {}", file.file_name))?;
+            // 任务完成后列表可能有秒级延迟：重试几次再判定
+            let saved = find_saved(cookie, &temp, &file.file_name).await?;
             let url = quark::personal_download_link(&saved.fid, cookie).await?;
             println!("saved_fid={} url_len={} url_head={}", saved.fid, url.len(), &url[..url.len().min(90)]);
+            if let Some(save_dir) = save_dir {
+                println!("5/5 下载到 {save_dir}…");
+                let path = download::fetch_to_file(&url, &file.file_name, std::path::Path::new(&save_dir), &[], |p| {
+                    let pct = p
+                        .total
+                        .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
+                        .unwrap_or_default();
+                    println!("{} bytes{}", p.downloaded, pct);
+                })
+                .await?;
+                println!("saved={}", path.display());
+            }
         }
         Some("lsmine") => {
             let cookie = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx lsmine <cookie> [dir_fid]"))?;
@@ -98,7 +105,29 @@ async fn main() -> Result<()> {
             println!("  yunx fetch <url> [name] [outdir]");
             println!("  yunx quark <share-url> [cookie] [pdir_fid]");
             println!("  yunx link <share-url> <cookie> <subdir_fid> <file_index>");
+            println!("  yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]");
+            println!("  yunx lsmine <cookie> [dir_fid]");
         }
     }
     Ok(())
+}
+
+/// 转存任务完成后，个人盘列表可能有秒级延迟：找不到就重试（最多 6 次 / 约 6 秒）。
+async fn find_saved(cookie: &str, dir_fid: &str, name: &str) -> anyhow::Result<quark::ShareFile> {
+    let mut last_err: Option<anyhow::Error> = None;
+    for _ in 0..6 {
+        match quark::list_my_files(cookie, dir_fid).await {
+            Ok(files) => {
+                if let Some(f) = files.into_iter().find(|f| f.file_name == name) {
+                    return Ok(f);
+                }
+            }
+            Err(e) => last_err = Some(e),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    if let Some(e) = last_err {
+        return Err(anyhow::anyhow!("查找转存结果失败（{e}）"));
+    }
+    anyhow::bail!("转存后在临时目录里没找到 {name}")
 }

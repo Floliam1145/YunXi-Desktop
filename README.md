@@ -13,7 +13,11 @@ Kotlin 版功能完整、持续可用；本仓只验证一条最小闭环，跑�
 - [x] 夸克分享：链接解析 → share token → 文件列表 → 免转存直链
 - [x] 内置下载器（reqwest 流式 + 进度回调）
 - [x] 最小前端（粘贴链接 → 列表 → 下载）
-- [ ] 真实跑通一次夸克下载（需要有效 Cookie）
+- [x] 真实跑通一次 GitHub 下载（fetch 落盘验证）
+- [x] Tauri 窗口实际运行 + 前端页面加载（2026-12-11 验证，「云析 RS」窗口正常）
+- [x] `yunx-core` 提供 lib target，CLI 与 Tauri 壳共享同一套实现
+- [x] 单元测试：parse_share_url / github parse（8 个用例）
+- [ ] 真实跑通一次夸克 transfer 全链路（转存 → 取链 → 下载，需登录 Cookie）
 - [ ] aria2 接管
 - [ ] 打包体积/启动时间对比
 
@@ -54,6 +58,30 @@ src/          静态前端（无构建步骤）
 `transfer` 卡在 3/4（轮询完成状态）。17 GB 文件转存提交成功但未确认落盘，
 原因是连续轮询被服务端掐断（`error sending request`），已加容错重试但未重跑验证。
 下一步：重跑 `transfer` 确认轮询走完 → `personal_download_link` 取链 → 用 `fetch` 拉真实数据。
+
+---
+
+## 恢复记录（2026-12-11）
+
+从搁置断点恢复，先把「从未编译通过」的部分补齐，再准备真实链路验证。
+
+### 本轮改动
+
+- **补 lib target**：`yunx-core` 只有 bin（main.rs），Tauri 壳引 `yunx_core::` 其实从未编译过。
+  新增 `src/lib.rs`，main.rs 改为 `use yunx_core::{download, github, quark}`，CLI 与 Tauri 共享一套实现。
+- **修 Tauri 壳签名**：`quark_list` 调 `list_share` 少传 `pdir_fid`（搁置前 quark.rs 改签名时没同步）。
+  现在 `cargo build -p yunx-desktop-rs` 通过，窗口实际运行验证 OK（标题「云析 RS」）。
+- **轮询强化**：`wait_save_task` 从「40 次 × 800ms」改为「指数退避 1s→5s、总预算 5 分钟、
+  网络错误单独容错拉长间隔、status 3/-1 直接判失败」。大文件（10GB+）服务端拷贝远超 30 秒。
+- **transfer 补全**：4/4 找文件加重试（转存完成后列表有秒级延迟）；新增可选第 6 参 `[save_dir]`，
+  给了就直接 `fetch` 下载落盘，一条命令走完「转存 → 取链 → 拉数据」闭环。
+- **单元测试**：`parse_share_url` 4 例 + `github::parse` 4 例，`cargo test -p yunx-core` 8/8 通过。
+
+### 下一个断点（真实验证，需要登录 Cookie）
+
+`yunx transfer <share> <cookie> 0 <idx> E:\build\_tmp\dl` 一条命令跑全链路。
+轮询的 status 语义（2=成功，3/-1=失败）是按常见约定写的，若与真实响应不符，
+开 `YUNX_DEBUG=1` 看 `task raw=` 校正。取链后 fetch 走 CDN，不需要夸克 Cookie。
 
 ### 踩过的三个 41020（token 校验异常）
 

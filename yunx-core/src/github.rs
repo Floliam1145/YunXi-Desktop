@@ -43,3 +43,35 @@ pub fn parse(input: &str) -> Result<GitHubFile> {
 
     bail!("这是仓库或主页链接，请粘贴具体文件（releases/download/… 或 raw/…）")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_release_asset() {
+        let f = parse("https://github.com/hmjz100/LinkSwift/releases/download/v1.0.0/app-win64.zip").unwrap();
+        assert_eq!(f.file_name, "app-win64.zip");
+        assert!(f.url.ends_with("app-win64.zip"));
+    }
+
+    #[test]
+    fn parse_blob_converts_to_raw() {
+        let f = parse("https://github.com/owner/repo/blob/main/path/to/readme.md").unwrap();
+        assert_eq!(f.file_name, "readme.md");
+        assert_eq!(f.url, "https://raw.githubusercontent.com/owner/repo/main/path/to/readme.md");
+    }
+
+    #[test]
+    fn parse_raw_passthrough() {
+        let f = parse("https://raw.githubusercontent.com/owner/repo/main/a.txt").unwrap();
+        assert_eq!(f.file_name, "a.txt");
+        assert!(f.url.ends_with("a.txt"));
+    }
+
+    #[test]
+    fn parse_rejects_repo_home() {
+        assert!(parse("https://github.com/owner/repo").is_err());
+        assert!(parse("https://example.com/x.zip").is_err());
+    }
+}

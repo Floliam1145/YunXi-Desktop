@@ -283,10 +283,18 @@ pub async fn save_share(
     Ok(task_id)
 }
 
-/// 轮询转存任务直到完成（最多 30 次 / 约 15 秒）。
+/// 轮询转存任务直到完成。
+///
+/// 大文件（10 GB+）的服务端拷贝可能持续数分钟：指数退避 1s→5s，
+/// 总预算 5 分钟；单次网络错误（被限流掐断）不中断，拉长间隔继续等。
 pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
     let url = format!("{TASK_URL}&task_id={task_id}&retry_index=0");
-    for _ in 0..40 {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
+    let mut delay_ms: u64 = 1000;
+    loop {
+        if tokio::time::Instant::now() >= deadline {
+            bail!("转存任务超时（5 分钟仍未完成，task={task_id}）");
+        }
         // 单次网络抖动不该让整个转存失败：失败就等下一轮
         let attempt = async {
             let mut req = client()?.get(&url);
@@ -301,7 +309,8 @@ pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
                 if std::env::var("YUNX_DEBUG").is_ok() {
                     println!("[debug] poll error: {err}");
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                delay_ms = (delay_ms * 2).min(5000);
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                 continue;
             }
         };
@@ -311,12 +320,17 @@ pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
         if status == 2 || finished_at > 0 {
             return Ok(());
         }
+        // 失败态直接报错，不再空等 5 分钟（3/-1 是常见失败语义，真实验证时按 raw 校正）
+        if status == 3 || status == -1 {
+            let raw = serde_json::to_string(&v).unwrap_or_default();
+            bail!("转存任务失败（status={status}）raw={raw}");
+        }
         if std::env::var("YUNX_DEBUG").is_ok() {
             println!("[debug] task raw={}", serde_json::to_string(&v).unwrap_or_default());
         }
-        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+        delay_ms = (delay_ms + 500).min(5000);
     }
-    bail!("转存任务超时");
 }
 
 /// 个人盘文件取直链（转存完成后用）。
@@ -337,4 +351,38 @@ pub async fn personal_download_link(fid: &str, cookie: &str) -> Result<String> {
         bail!("个人盘取链没有返回地址");
     }
     Ok(url.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_plain_share() {
+        let r = parse_share_url("https://pan.quark.cn/s/abc123").unwrap();
+        assert_eq!(r.pwd_id, "abc123");
+        assert_eq!(r.passcode, "");
+    }
+
+    #[test]
+    fn parse_share_with_pwd() {
+        let r = parse_share_url("https://pan.quark.cn/s/abc123?pwd=456&entry=wechat").unwrap();
+        assert_eq!(r.pwd_id, "abc123");
+        assert_eq!(r.passcode, "456");
+    }
+
+    #[test]
+    fn parse_share_trailing_slash_and_fragment() {
+        let r = parse_share_url("https://pan.quark.cn/s/abc123/").unwrap();
+        assert_eq!(r.pwd_id, "abc123");
+        let r = parse_share_url("https://pan.quark.cn/s/abc123#/list/share/abc123?pwd=9").unwrap();
+        assert_eq!(r.pwd_id, "abc123");
+        assert_eq!(r.passcode, "9");
+    }
+
+    #[test]
+    fn parse_rejects_non_quark() {
+        assert!(parse_share_url("https://pan.baidu.com/s/abc").is_err());
+        assert!(parse_share_url("https://pan.quark.cn/not-a-share").is_err());
+    }
 }
