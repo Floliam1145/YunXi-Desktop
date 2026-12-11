@@ -1319,6 +1319,36 @@ fn main() {
                         let _ = win.eval(
                             r#"(async () => {
   try {
+    try {
+      await window.__TAURI__.core.invoke('account_save', { platform: 'bilibili', nickname: '垃圾测试号', cookie: 'SESSDATA=fake', accessToken: '' });
+      window.Yunx.router.go('cloud');
+      await new Promise(r => setTimeout(r, 1800));
+      const log = [];
+      let rows = Array.from(document.querySelectorAll('.list-row'));
+      let videoRow = rows.find(r => /哔哩哔哩/.test(r.innerText));
+      log.push('row=' + (!!videoRow));
+      if (videoRow) {
+        const menuBtn = videoRow.querySelector('button.icon-btn');
+        if (menuBtn) { menuBtn.click(); await new Promise(r => setTimeout(r, 600)); }
+        const menu = document.querySelector('.dropdown-menu');
+        log.push('menu=' + (menu ? Array.from(menu.querySelectorAll('button')).map(b => b.textContent).join(',') : 'none'));
+        if (menu) {
+          const quit = Array.from(menu.querySelectorAll('button')).find(b => /退出/.test(b.textContent));
+          if (quit) {
+            quit.click();
+            await new Promise(r => setTimeout(r, 1500));
+            const left = await window.__TAURI__.core.invoke('video_accounts');
+            log.push('after=' + JSON.stringify(left).slice(0, 200));
+            rows = Array.from(document.querySelectorAll('.list-row'));
+            videoRow = rows.find(r => /哔哩哔哩/.test(r.innerText));
+            log.push('uiBadge=' + (videoRow ? videoRow.innerText.replace(/\s+/g, ' ').slice(0, 50) : 'gone'));
+          }
+        }
+      }
+      await window.__TAURI__.core.invoke('selftest_report', { list: log.join(' | ').slice(0, 800), err: '' });
+    } catch (e) {
+      await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'DIAG ' + e });
+    }
     const nav = document.querySelectorAll('[data-tab]');
     const tabs = Array.from(nav).map(n => n.dataset.tab).join(',');
     // 账号页与设置页二级菜单

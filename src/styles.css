@@ -1528,9 +1528,8 @@ button:focus:not(:focus-visible) {
 .settings-page-enter { animation: page-in .2s cubic-bezier(.2,.7,.3,1); }
 .settings-page-leave { animation: page-in .16s ease reverse forwards; }
 
-/* 按钮/卡片过渡 */
-.btn, .card, .list-row, .task-card, .settings-entry { transition: background-color .18s ease, border-color .18s ease, transform .12s ease; }
-.list-row.clickable:active, .card:active, .settings-entry:active { transform: scale(.995); }
+/* 按钮/卡片过渡（不要用 :active transform：会让 fixed 下拉菜单在按下时位移而点不到） */
+.btn, .card, .list-row, .task-card, .settings-entry { transition: background-color .18s ease, border-color .18s ease; }
 
 /* 空状态/错误卡出现 */
 .empty, .empty-state { animation: item-in .28s ease backwards; }
