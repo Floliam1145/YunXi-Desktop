@@ -506,6 +506,10 @@ fn close_login_webview(app: &tauri::AppHandle) {
     }
     // 置 true：阻止关闭过程中迟到的 on_page_load 事件再次放大窗口
     LOGIN_ENLARGED.store(true, std::sync::atomic::Ordering::SeqCst);
+    // 恢复主界面（淡出过）
+    if let Some(main_wv) = app.get_webview("main") {
+        let _ = main_wv.eval("document.body.style.opacity='1';");
+    }
 }
 
 /// 网页登录：在**主窗口内**内嵌一个浏览器视图加载登录页（不是弹窗），
@@ -535,6 +539,14 @@ async fn login_start(
     let width = logical.width;
     let height = logical.height;
     const BAR_H: f64 = 44.0;
+
+    // ① 主界面淡出（黑色过渡前奏）
+    if let Some(main_wv) = app.get_webview("main") {
+        let _ = main_wv.eval(
+            "document.body.style.transition='opacity .22s ease';document.body.style.opacity='0';",
+        );
+    }
+    std::thread::sleep(std::time::Duration::from_millis(240));
 
     // 顶部操作条（带「取消登录」按钮，Escape 也可取消）
     let bar_url = tauri::WebviewUrl::App(format!("/login-bar.html?platform={}", platform).into());
@@ -579,15 +591,28 @@ async fn login_start(
                             let _ = bar.set_size(tauri::LogicalSize::new(LOGIN_W, 44.0));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(80));
-                        // ② 展开动画带背景暗化过渡（动画期间窗口底色变深，结束后恢复）
-                        let _ = win.set_background_color(Some(tauri::window::Color(18, 16, 24, 255)));
+                        // ② 注入全屏黑色遮罩（黑场），窗口在黑场中展开
+                        if let Some(page_wv) = handle.get_webview("login-webview") {
+                            let _ = page_wv.eval(
+                                "if(!document.getElementById('yunx-veil')){var v=document.createElement('div');v.id='yunx-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';document.documentElement.appendChild(v);}",
+                            );
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        // ③ 窗口展开（黑场中进行，无黑边无闪烁）
+                        let _ = win.set_background_color(Some(tauri::window::Color(11, 10, 15, 255)));
                         animate_window_size(
                             win.clone(),
                             current,
                             tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
-                            320,
+                            340,
                         );
                         let _ = win.set_background_color(None);
+                        // ④ 黑场淡出，露出登录页
+                        if let Some(page_wv) = handle.get_webview("login-webview") {
+                            let _ = page_wv.eval(
+                                "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .5s ease';v.style.opacity='0';setTimeout(function(){v.remove();},560);}",
+                            );
+                        }
                     }
                 });
             }
