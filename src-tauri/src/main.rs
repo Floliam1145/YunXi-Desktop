@@ -993,6 +993,13 @@ fn selftest_report(list: String, err: String) {
 }
 
 fn main() {
+    // WebView2 兼容参数（必须在 WebView 初始化前设置）：
+    // - --disable-gpu：规避部分网盘登录页的 canvas/二维码在 GPU 合成下渲染成黑块
+    // - --disable-features=CalculateNativeWinOcclusion：规避窗口遮挡后恢复时的白屏/闪白
+    std::env::set_var(
+        "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+        "--disable-gpu --disable-features=CalculateNativeWinOcclusion",
+    );
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
