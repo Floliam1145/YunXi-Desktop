@@ -451,26 +451,24 @@ static LOGIN_ORIG_SIZE: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> =
 /// 是否已放大（页面加载完成后触发一次放大）。
 static LOGIN_ENLARGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 窗口尺寸过渡动画（ease-out cubic，约 300ms）。
+/// 窗口尺寸过渡动画（同步执行，调用方负责放到线程里；帧数加密减少重绘残影）。
 fn animate_window_size(
     window: tauri::Window,
     from: tauri::LogicalSize<f64>,
     to: tauri::LogicalSize<f64>,
     total_ms: u64,
 ) {
-    std::thread::spawn(move || {
-        let frames: u32 = 22;
-        for i in 0..=frames {
-            let t = i as f64 / frames as f64;
-            let e = 1.0 - (1.0 - t).powi(3);
-            let w = from.width + (to.width - from.width) * e;
-            let h = from.height + (to.height - from.height) * e;
-            let _ = window.set_size(tauri::LogicalSize::new(w, h));
-            if i < frames {
-                std::thread::sleep(std::time::Duration::from_millis(total_ms / frames as u64));
-            }
+    let frames: u32 = 40;
+    for i in 0..=frames {
+        let t = i as f64 / frames as f64;
+        let e = 1.0 - (1.0 - t).powi(3);
+        let w = from.width + (to.width - from.width) * e;
+        let h = from.height + (to.height - from.height) * e;
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+        if i < frames {
+            std::thread::sleep(std::time::Duration::from_millis(total_ms / frames as u64));
         }
-    });
+    }
 }
 
 /// 关闭内嵌的登录 webview；如果窗口因登录被放大，动画缩回原尺寸。
@@ -485,7 +483,7 @@ fn close_login_webview(app: &tauri::AppHandle) {
             let scale = main_win.scale_factor().unwrap_or(1.0);
             if let Ok(size) = main_win.inner_size() {
                 let current = size.to_logical::<f64>(scale);
-                animate_window_size(main_win, current, orig, 260);
+                std::thread::spawn(move || animate_window_size(main_win, current, orig, 280));
             }
         }
     }
@@ -536,26 +534,45 @@ async fn login_start(
         tauri::WebviewUrl::External(parsed),
     )
     .on_page_load(|webview, payload| {
-        // 登录网页加载完成后，再把窗口平滑放大到 16:9（顺序：先出网页，后放大）
+        // 登录网页加载完成后放大窗口：放大期间先把网页移出屏幕（避免 WebView 重绘黑边），
+        // 动画结束后移回并铺满，视觉上"网页先出现 → 窗口展开 → 网页铺满"。
         if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
             && !LOGIN_ENLARGED.swap(true, std::sync::atomic::Ordering::SeqCst)
         {
-            if let Some(orig) = LOGIN_ORIG_SIZE.lock().ok().and_then(|mut g| *g) {
-                let handle = webview.app_handle();
-                if let Some(win) = handle.get_window("main") {
+            if LOGIN_ORIG_SIZE.lock().ok().and_then(|g| *g).is_some() {
+                let handle = webview.app_handle().clone();
+                std::thread::spawn(move || {
+                    let Some(win) = handle.get_window("main") else { return };
                     let scale = win.scale_factor().unwrap_or(1.0);
-                    if let Ok(size) = win.inner_size() {
-                        let current = size.to_logical::<f64>(scale);
-                        if current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0 {
-                            animate_window_size(
-                                win,
-                                current,
-                                tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
-                                320,
-                            );
+                    let Ok(size) = win.inner_size() else { return };
+                    let current = size.to_logical::<f64>(scale);
+                    let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
+                    if needs_grow {
+                        // 网页移出屏幕（保留在内存中继续渲染）
+                        if let Some(page) = handle.get_webview("login-webview") {
+                            let _ = page.set_position(tauri::LogicalPosition::new(-20000.0, -20000.0));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        animate_window_size(
+                            win.clone(),
+                            current,
+                            tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
+                            420,
+                        );
+                        // 动画结束：网页移回并铺满
+                        let scale = win.scale_factor().unwrap_or(1.0);
+                        if let Ok(size) = win.inner_size() {
+                            let l = size.to_logical::<f64>(scale);
+                            if let Some(page) = handle.get_webview("login-webview") {
+                                let _ = page.set_size(tauri::LogicalSize::new(l.width, l.height - 44.0));
+                                let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
+                            }
+                            if let Some(bar) = handle.get_webview("login-bar") {
+                                let _ = bar.set_size(tauri::LogicalSize::new(l.width, 44.0));
+                            }
                         }
                     }
-                }
+                });
             }
         }
     });
