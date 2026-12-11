@@ -18,6 +18,9 @@ pub struct Settings {
     pub mirror_prefix: String,
     /// GitHub Token（更新检查/限流用）
     pub github_token: String,
+    /// 主窗口尺寸（启动时恢复）
+    pub window_width: f64,
+    pub window_height: f64,
 }
 
 impl Default for Settings {
@@ -30,6 +33,8 @@ impl Default for Settings {
             save_dir: String::new(),
             mirror_prefix: String::new(),
             github_token: String::new(),
+            window_width: 480.0,
+            window_height: 900.0,
         }
     }
 }
@@ -78,6 +83,16 @@ impl Settings {
             "save_dir" => self.save_dir = value.to_string(),
             "mirror_prefix" => self.mirror_prefix = value.to_string(),
             "github_token" => self.github_token = value.to_string(),
+            "window_width" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    self.window_width = v.clamp(400.0, 10000.0);
+                }
+            }
+            "window_height" => {
+                if let Ok(v) = value.parse::<f64>() {
+                    self.window_height = v.clamp(300.0, 10000.0);
+                }
+            }
             _ => {}
         }
         let _ = self.save();

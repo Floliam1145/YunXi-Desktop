@@ -14,7 +14,7 @@
         "width": 480,
         "height": 900,
         "minWidth": 400,
-        "minHeight": 640,
+        "minHeight": 300,
         "resizable": true,
         "decorations": false
       }
@@ -26,6 +26,8 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "icon": ["icons/icon.ico"]
+    "icon": [
+      "icons/icon.ico"
+    ]
   }
 }

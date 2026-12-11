@@ -472,6 +472,8 @@ static LOGIN_ORIG_SIZE: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> =
     std::sync::Mutex::new(None);
 /// 是否已放大（页面加载完成后触发一次放大）。
 static LOGIN_ENLARGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 窗口 resize 序号（防抖：停下 600ms 才保存尺寸）。
+static RESIZE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 窗口尺寸动画进行中（期间内嵌视图不跟随 resize，保持预渲染尺寸 → 无重绘黑边）。
 static LOGIN_ANIMATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -789,11 +791,44 @@ fn main() {
             app.manage(Arc::new(yunx_core::accounts::AccountStore::new()));
             app.manage(Arc::new(yunx_core::login::LoginHub::new()));
 
-            // 主窗口尺寸变化时，内嵌登录视图跟随（否则窗口拉伸后布局错位）
+            // 启动时恢复上次记住的窗口尺寸（首次启动用配置文件默认 480x900）
+            {
+                let cfg = yunx_core::settings::Settings::load();
+                let settings_path = yunx_core::settings::settings_path();
+                if settings_path.is_file() {
+                    if let Some(win) = app.get_window("main") {
+                        let _ = win.set_size(tauri::LogicalSize::new(
+                            cfg.window_width,
+                            cfg.window_height,
+                        ));
+                    }
+                }
+            }
+            // 主窗口尺寸变化时：内嵌登录视图跟随 + 记忆尺寸（防抖）
             if let Some(main_win) = app.get_window("main") {
                 let handle = app.handle().clone();
                 main_win.on_window_event(move |event| {
                     if let tauri::WindowEvent::Resized(size) = event {
+                        // 记忆窗口尺寸：登录过程（展开/缩回）不记录；防抖 600ms 后写入
+                        let logging_in = LOGIN_ANIMATING.load(std::sync::atomic::Ordering::SeqCst)
+                            || LOGIN_ORIG_SIZE.lock().map(|g| g.is_some()).unwrap_or(false);
+                        if !logging_in {
+                            let seq = RESIZE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            let scale = handle
+                                .get_window("main")
+                                .map(|w| w.scale_factor().unwrap_or(1.0))
+                                .unwrap_or(1.0);
+                            let logical = size.to_logical::<f64>(scale);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(600));
+                                if RESIZE_SEQ.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                                    let mut cfg = yunx_core::settings::Settings::load();
+                                    cfg.window_width = logical.width;
+                                    cfg.window_height = logical.height;
+                                    let _ = cfg.save();
+                                }
+                            });
+                        }
                         // 动画进行中：内嵌视图已按最终尺寸预渲染，跳过跟随（否则逐帧 resize 会重绘出黑边）
                         if LOGIN_ANIMATING.load(std::sync::atomic::Ordering::SeqCst) {
                             return;
