@@ -394,7 +394,7 @@ const SETTINGS = (() => {
       });
       dirRow.append(dirInput, pickBtn);
       card.append(dirRow);
-      card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
+      card.append(el('div', 'hint', '留空则下载到系统临时目录。'));
 
       card.append(el('div', 'divider'));
       // —— 夸克免转存 ——
@@ -458,7 +458,7 @@ const SETTINGS = (() => {
     } else if (sectionId === 'datalog') {
       card.append(sectionLabel('数据目录'));
       card.append(el('div', 'hint', '任务与账号数据保存在：'));
-      card.append(el('div', 'list-row-sub', '%LOCALAPPDATA%\\yunx-rs\\（tasks.json / accounts.json / settings.json）'));
+      card.append(el('div', 'list-row-sub', '账号、设置与任务数据保存在本机用户目录（升级版本不会丢失）'));
       card.append(button('打开数据目录', 'btn btn-sm btn-outline', () => {
         invoke('open_data_dir').catch((err) => toast('打开失败：' + errText(err), 'error'));
       }));
