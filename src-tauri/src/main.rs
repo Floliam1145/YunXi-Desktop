@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
+use std::sync::Arc;
 use tauri::{Emitter, Manager};
 
 #[derive(Serialize)]
@@ -11,13 +12,13 @@ struct PanFileDto {
     dir: bool,
 }
 
-/// 识别网盘类型（前端展示用）。
+// ---------------- 解析 / 下载 ----------------
+
 #[tauri::command]
 fn pan_kind(share_url: String) -> Option<String> {
     yunx_core::pan::detect(&share_url).map(|k| k.name().to_string())
 }
 
-/// 列分享目录（自动识别网盘，pdir_fid="0" 为根目录）。
 #[tauri::command]
 async fn pan_list(
     share_url: String,
@@ -38,7 +39,6 @@ async fn pan_list(
         .collect())
 }
 
-/// 解析 GitHub 直链（返回真实下载地址）。
 #[tauri::command]
 fn github_parse(url: String) -> Result<serde_json::Value, String> {
     let f = yunx_core::github::parse(&url).map_err(|e| e.to_string())?;
@@ -56,24 +56,7 @@ fn emit_progress(app: &tauri::AppHandle, file_name: &str, downloaded: u64, total
     );
 }
 
-/// 下载直链（GitHub 等）：分片引擎，进度通过 download-progress 事件推送。
-#[tauri::command]
-async fn download(
-    app: tauri::AppHandle,
-    url: String,
-    file_name: String,
-    headers: Vec<(String, String)>,
-) -> Result<String, String> {
-    let dir = std::env::temp_dir().join("yunx-rs");
-    let path = yunx_core::download::fetch_to_file_parallel(&url, &file_name, &dir, &headers, 8, |p| {
-        emit_progress(&app, &file_name, p.downloaded, p.total);
-    })
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(path.to_string_lossy().to_string())
-}
-
-/// 全网盘通用下载：列目录 → 取链（各网盘内部完成转存/清理）→ 下载。
+/// 立即下载（解析页）：分片引擎，进度事件推送。
 #[tauri::command]
 async fn pan_download(
     app: tauri::AppHandle,
@@ -85,11 +68,9 @@ async fn pan_download(
     use_aria2: bool,
     threads: u32,
 ) -> Result<String, String> {
-    let (file, url) =
-        yunx_core::pan_dispatch::share_link(&share_url, &cookie, &pdir_fid, file_index)
-            .await
-            .map_err(|e| e.to_string())?;
-
+    let (file, url) = yunx_core::pan_dispatch::share_link(&share_url, &cookie, &pdir_fid, file_index)
+        .await
+        .map_err(|e| e.to_string())?;
     let dir = if save_dir.trim().is_empty() {
         std::env::temp_dir().join("yunx-rs")
     } else {
@@ -113,9 +94,7 @@ async fn pan_download(
             );
             match st.status.as_str() {
                 "complete" => break dir.join(&file.name),
-                "error" | "removed" => {
-                    return Err(format!("aria2 任务结束（{}）{}", st.status, st.error))
-                }
+                "error" | "removed" => return Err(format!("aria2 任务结束（{}）{}", st.status, st.error)),
                 _ => {}
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
@@ -135,14 +114,329 @@ async fn pan_download(
     Ok(path.to_string_lossy().to_string())
 }
 
-/// 前端联调自检：前端加载后 invoke 一次，后端收到即打印日志。
+/// 直链下载（GitHub 等）。
 #[tauri::command]
-fn ping() -> String {
-    eprintln!("[tauri] ping invoked from frontend");
-    env!("CARGO_PKG_VERSION").to_string()
+async fn download(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: String,
+    headers: Vec<(String, String)>,
+) -> Result<String, String> {
+    let dir = std::env::temp_dir().join("yunx-rs");
+    let path = yunx_core::download::fetch_to_file_parallel(&url, &file_name, &dir, &headers, 8, |p| {
+        emit_progress(&app, &file_name, p.downloaded, p.total);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
 }
 
-/// 更新检查：返回最新版本信息（tag 比当前新才算有更新）。
+// ---------------- 任务管理 ----------------
+
+#[tauri::command]
+fn task_list(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>) -> Vec<serde_json::Value> {
+    mgr.list()
+        .into_iter()
+        .map(|t| serde_json::to_value(t).unwrap_or_default())
+        .collect()
+}
+
+#[tauri::command]
+async fn task_add(
+    mgr: tauri::State<'_, yunx_core::tasks::TaskManager>,
+    url: String,
+    file_name: String,
+    headers: Vec<(String, String)>,
+    save_dir: String,
+    engine: String,
+    threads: u32,
+) -> Result<u64, String> {
+    mgr.add(url, file_name, headers, save_dir, engine, threads)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn task_pause(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>, id: u64) {
+    mgr.pause(id);
+}
+
+#[tauri::command]
+fn task_resume(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>, id: u64) {
+    mgr.resume(id);
+}
+
+#[tauri::command]
+fn task_cancel(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>, id: u64) {
+    mgr.cancel(id);
+}
+
+#[tauri::command]
+fn task_remove(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>, id: u64, delete_local: bool) {
+    mgr.remove(id, delete_local);
+}
+
+#[tauri::command]
+fn task_retry(mgr: tauri::State<'_, yunx_core::tasks::TaskManager>, id: u64) {
+    mgr.retry(id);
+}
+
+// ---------------- 云盘 ----------------
+
+#[tauri::command]
+async fn cloud_platforms(accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>) -> Result<Vec<serde_json::Value>, String> {
+    let store = accounts.inner().clone();
+    let list = yunx_core::cloud::list_platforms(&|p: &str| store.to_cookie(p)).await;
+    Ok(list
+        .into_iter()
+        .map(|(id, logged_in)| {
+            let label = yunx_core::cloud::label_of(&id).unwrap_or(&id).to_string();
+            let nickname = store.active(&id).map(|a| a.nickname).unwrap_or_default();
+            serde_json::json!({ "id": id, "label": label, "logged_in": logged_in, "nickname": nickname })
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn cloud_list(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    dir_token: String,
+) -> Result<Vec<PanFileDto>, String> {
+    let cookie = accounts.to_cookie(&platform);
+    let files = yunx_core::cloud::list_dir(&platform, &cookie, &dir_token)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(files
+        .into_iter()
+        .map(|f| PanFileDto {
+            fid: f.fid,
+            file_name: f.name,
+            size: f.size,
+            dir: f.dir,
+        })
+        .collect())
+}
+
+#[tauri::command]
+async fn cloud_download(
+    mgr: tauri::State<'_, yunx_core::tasks::TaskManager>,
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    fid: String,
+    file_name: String,
+    save_dir: String,
+    engine: String,
+    threads: u32,
+) -> Result<u64, String> {
+    let cookie = accounts.to_cookie(&platform);
+    let url = yunx_core::cloud::download_link(&platform, &cookie, &fid)
+        .await
+        .map_err(|e| e.to_string())?;
+    mgr.add(url, file_name, vec![], save_dir, engine, threads)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cloud_delete(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    fid: String,
+) -> Result<(), String> {
+    let cookie = accounts.to_cookie(&platform);
+    yunx_core::cloud::delete(&platform, &cookie, &fid)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn cloud_rename(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    fid: String,
+    new_name: String,
+) -> Result<(), String> {
+    let cookie = accounts.to_cookie(&platform);
+    yunx_core::cloud::rename(&platform, &cookie, &fid, &new_name)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ---------------- 账号 ----------------
+
+#[tauri::command]
+fn accounts_list(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+) -> Vec<serde_json::Value> {
+    accounts
+        .list(&platform)
+        .into_iter()
+        .map(|a| serde_json::to_value(a).unwrap_or_default())
+        .collect()
+}
+
+#[tauri::command]
+fn account_set(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    account_id: String,
+) {
+    accounts.set_active(&platform, &account_id);
+}
+
+#[tauri::command]
+fn account_remove(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+) {
+    accounts.remove(&platform);
+}
+
+#[tauri::command]
+fn account_save(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    nickname: String,
+    cookie: String,
+    access_token: String,
+) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let account = yunx_core::accounts::Account {
+        id: format!("{}-{}", platform.to_lowercase(), now),
+        platform: platform.to_lowercase(),
+        nickname,
+        cookie,
+        access_token,
+        updated_at: now,
+    };
+    accounts.set(account);
+}
+
+// ---------------- 登录（WebView 登录窗口 + Cookie 抓取） ----------------
+
+#[tauri::command]
+async fn login_start(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+    platform: String,
+) -> Result<String, String> {
+    let up = platform.to_uppercase();
+    let url = yunx_core::login::login_url(&up).ok_or("该平台不支持网页登录")?;
+    let session_id = hub.start(&platform);
+    let label = format!("login-{}", session_id);
+    let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
+        .title(format!("登录 - {platform}"))
+        .inner_size(480.0, 720.0)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(session_id)
+}
+
+#[tauri::command]
+fn login_poll(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+    platform: String,
+    session_id: String,
+) -> serde_json::Value {
+    let label = format!("login-{}", session_id);
+    if let Some(win) = app.get_webview_window(&label) {
+        // 从 WebView 的 cookie store 抓 cookie（含 HttpOnly）
+        if let Ok(cookies) = win.cookies() {
+            let up = platform.to_uppercase();
+            let cookie_str = cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
+                hub.complete(&session_id, cookie_str.clone());
+                let _ = win.close();
+                return serde_json::json!({ "status": "logged_in", "cookie": cookie_str });
+            }
+            return serde_json::json!({ "status": "waiting", "cookie": "" });
+        }
+        return serde_json::json!({ "status": "waiting", "cookie": "" });
+    }
+    // 窗口已关闭：看 hub 终态
+    match hub.poll(&session_id) {
+        Some(s) => serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie }),
+        None => serde_json::json!({ "status": "closed", "cookie": "" }),
+    }
+}
+
+#[tauri::command]
+fn login_cancel(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+    session_id: String,
+) {
+    if let Some(win) = app.get_webview_window(&format!("login-{}", session_id)) {
+        let _ = win.close();
+    }
+    hub.cancel(&session_id);
+}
+
+// ---------------- 引擎 ----------------
+
+#[tauri::command]
+fn engine_status() -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for engine in ["aria2", "gopeed"] {
+        let st = yunx_core::provision::status(engine);
+        out.insert(
+            engine.to_string(),
+            serde_json::json!({
+                "installed": st.installed,
+                "version": st.version,
+                "running": st.running,
+            }),
+        );
+    }
+    serde_json::Value::Object(out)
+}
+
+#[tauri::command]
+async fn engine_prepare(engine: String) -> Result<String, String> {
+    yunx_core::provision::install(&engine)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn engine_start(engine: String) -> Result<String, String> {
+    yunx_core::provision::start(&engine)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn engine_stop(engine: String) {
+    yunx_core::provision::stop(&engine).await.ok();
+}
+
+// ---------------- 设置 ----------------
+
+#[tauri::command]
+fn settings_get() -> serde_json::Value {
+    serde_json::to_value(yunx_core::settings::Settings::load()).unwrap_or_default()
+}
+
+#[tauri::command]
+fn settings_set(key: String, value: String) -> serde_json::Value {
+    let mut s = yunx_core::settings::Settings::load();
+    let updated = s.set_key(&key, &value);
+    serde_json::to_value(updated).unwrap_or_default()
+}
+
+// ---------------- 更新 / 系统 ----------------
+
 #[tauri::command]
 async fn check_update() -> Result<serde_json::Value, String> {
     let release = yunx_core::update::fetch_latest(false)
@@ -158,7 +452,19 @@ async fn check_update() -> Result<serde_json::Value, String> {
     }))
 }
 
-/// 自测试报告通道：前端自检脚本把渲染结果回传给后端日志。
+#[tauri::command]
+fn open_url(url: String) {
+    let _ = std::process::Command::new("cmd")
+        .args(["/c", "start", "", &url])
+        .spawn();
+}
+
+#[tauri::command]
+fn ping() -> String {
+    eprintln!("[tauri] ping invoked from frontend");
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 #[tauri::command]
 fn selftest_report(list: String, err: String) {
     eprintln!("[selftest] list={list}");
@@ -169,7 +475,16 @@ fn main() {
     tauri::Builder::default()
         .setup(|app| {
             eprintln!("[tauri] setup complete, window created");
-            // 自测试模式：YUNX_SELFTEST=1 时自动驱动前端走一遍「填链接 → 点解析 → 读渲染结果」。
+            // 任务管理器：进度/状态变化通过 task-updated 事件推给前端
+            let mgr = yunx_core::tasks::TaskManager::new();
+            let handle = app.handle().clone();
+            mgr.set_progress_callback(Box::new(move |t| {
+                let _ = handle.emit("task-updated", serde_json::json!({ "task": t }));
+            }));
+            app.manage(mgr);
+            app.manage(Arc::new(yunx_core::accounts::AccountStore::new()));
+            app.manage(Arc::new(yunx_core::login::LoginHub::new()));
+
             if std::env::var("YUNX_SELFTEST").is_ok() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -178,19 +493,13 @@ fn main() {
                         let _ = win.eval(
                             r#"(async () => {
   try {
-    document.getElementById('link').value = 'https://pan.quark.cn/s/f8ef6c3ea784';
-    document.getElementById('go').click();
-    await new Promise(r => setTimeout(r, 5000));
-    const firstList = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
-    const enterBtn = document.querySelector('#list .file button');
-    if (enterBtn) {
-      enterBtn.click();
-      await new Promise(r => setTimeout(r, 5000));
+    const nav = document.querySelectorAll('[data-tab]');
+    const tabs = Array.from(nav).map(n => n.dataset.tab).join(',');
+    const pages = [];
+    for (const t of ['resolve','download','cloud','settings','about']) {
+      try { window.Yunx.router.go(t); await new Promise(r=>setTimeout(r,600)); pages.push(t+':'+((document.getElementById('page')?.innerText||'').replace(/\s+/g,' ').trim().slice(0,120))); } catch(e){ pages.push(t+':ERR '+e); }
     }
-    const secondList = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
-    const crumb = (document.getElementById('crumb-path')?.textContent || '').trim();
-    const err = (document.getElementById('err').textContent || '').trim();
-    await window.__TAURI__.core.invoke('selftest_report', { list: ('ROOT[' + firstList + '] SUB[' + secondList + '] CRUMB[' + crumb + ']').slice(0, 800), err: err.slice(0, 300) });
+    await window.__TAURI__.core.invoke('selftest_report', { list: ('TABS['+tabs+'] PAGES['+pages.join(' | ')+']').slice(0,1500), err: '' });
   } catch (e) {
     try { await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'selftest js error: ' + e }); } catch (_) {}
   }
@@ -207,8 +516,34 @@ fn main() {
             pan_download,
             github_parse,
             download,
-            ping,
+            task_list,
+            task_add,
+            task_pause,
+            task_resume,
+            task_cancel,
+            task_remove,
+            task_retry,
+            cloud_platforms,
+            cloud_list,
+            cloud_download,
+            cloud_delete,
+            cloud_rename,
+            accounts_list,
+            account_set,
+            account_remove,
+            account_save,
+            login_start,
+            login_poll,
+            login_cancel,
+            engine_status,
+            engine_prepare,
+            engine_start,
+            engine_stop,
+            settings_get,
+            settings_set,
             check_update,
+            open_url,
+            ping,
             selftest_report
         ])
         .run(tauri::generate_context!())

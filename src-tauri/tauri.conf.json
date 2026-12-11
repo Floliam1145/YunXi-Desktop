@@ -11,9 +11,12 @@
     "windows": [
       {
         "title": "云析 RS",
-        "width": 460,
+        "width": 480,
         "height": 900,
-        "resizable": true
+        "minWidth": 400,
+        "minHeight": 640,
+        "resizable": true,
+        "decorations": false
       }
     ],
     "security": {

@@ -2,10 +2,14 @@
 //!
 //! `yunx`（bin，命令行验证用）与 Tauri 壳 `yunx-desktop-rs` 共享这套实现。
 
+pub mod accounts;
+pub mod cloud;
 pub mod aria2;
 pub mod download;
 pub mod github;
 pub mod gopeed;
+pub mod hls;
+pub mod login;
 pub mod pan;
 pub mod pan_189;
 pub mod pan_115;
@@ -17,6 +21,10 @@ pub mod pan_dispatch;
 pub mod pan_guangya;
 pub mod pan_starsea;
 pub mod pan_uc;
+pub mod provision;
 pub mod quark;
+pub mod settings;
+pub mod tasks;
 pub mod pan_xunlei;
 pub mod update;
+pub mod upload;
