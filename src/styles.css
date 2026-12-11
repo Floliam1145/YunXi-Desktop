@@ -1468,3 +1468,15 @@ button:focus:not(:focus-visible) {
 
 /* ===== hidden 属性优先级修复（.stack/.row 等的 display 会覆盖 hidden） ===== */
 [hidden] { display: none !important; }
+
+/* ===== 对话框退出动画 ===== */
+@keyframes dialog-out { from { opacity: 1; transform: translateY(0) scale(1); } to { opacity: 0; transform: translateY(10px) scale(.97); } }
+@keyframes overlay-out { from { opacity: 1; } to { opacity: 0; } }
+.dialog-leaving { animation: overlay-out .18s ease forwards; pointer-events: none; }
+.dialog-leaving .dialog { animation: dialog-out .18s ease forwards; }
+
+/* ===== 登录方式切换动画 ===== */
+@keyframes panel-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+@keyframes panel-out { from { opacity: 1; } to { opacity: 0; } }
+.panel-fade-in { animation: panel-in .22s cubic-bezier(.2,.7,.3,1); }
+.panel-fade-out { animation: panel-out .12s ease forwards; }

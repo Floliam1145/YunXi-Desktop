@@ -318,19 +318,35 @@ const ACCOUNTS = (() => {
 
       let pendingSms = null;
       function switchMode(next) {
+        if (next === mode) return;
+        const from = mode === 'pwd' ? pwdPanel : smsPanel;
+        const to = next === 'pwd' ? pwdPanel : smsPanel;
         mode = next;
-        pwdPanel.hidden = next !== 'pwd';
-        smsPanel.hidden = next !== 'sms';
         pwdTab.classList.toggle('seg-active', next === 'pwd');
         if (allowSms) smsTab.classList.toggle('seg-active', next === 'sms');
         err.hidden = true;
-        (next === 'pwd' ? acc : phone).focus();
+        // 旧面板淡出 → 新媒体出现淡入
+        from.classList.add('panel-fade-out');
+        window.setTimeout(() => {
+          from.classList.remove('panel-fade-out');
+          from.hidden = true;
+          to.hidden = false;
+          to.classList.add('panel-fade-in');
+          window.setTimeout(() => to.classList.remove('panel-fade-in'), 240);
+          (next === 'pwd' ? acc : phone).focus();
+        }, 120);
       }
 
       const actions = el('div', 'dialog-actions');
+      const closeDialog = (value) => {
+        overlay.classList.add('dialog-leaving');
+        window.setTimeout(() => {
+          overlay.remove();
+          resolve(value);
+        }, 180);
+      };
       const cancel = button('取消', 'btn btn-ghost', () => {
-        overlay.remove();
-        resolve(false);
+        closeDialog(false);
       });
       const ok = button('登录', 'btn', async () => {
         err.hidden = true;
@@ -366,9 +382,8 @@ const ACCOUNTS = (() => {
               ok.textContent = '验证并登录';
               return;
             }
-            overlay.remove();
+            closeDialog(true);
             toast((platform.label || platform.id) + ' 登录成功', 'success');
-            resolve(true);
             return;
           }
           // 短信模式
@@ -392,9 +407,8 @@ const ACCOUNTS = (() => {
             creditKey: pendingSms.creditKey,
             token: pendingSms.token,
           });
-          overlay.remove();
+          closeDialog(true);
           toast((platform.label || platform.id) + ' 登录成功', 'success');
-          resolve(true);
         } catch (e) {
           showErr(errText(e));
           ok.disabled = false;

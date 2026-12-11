@@ -528,8 +528,12 @@ function dialog(options = {}) {
       settled = true;
       document.removeEventListener('keydown', onKey, true);
       activeDialogClose = null;
-      root.classList.remove('open');
-      root.replaceChildren();
+      // 退出动画后再清理（淡出 + 轻微下沉）
+      root.classList.add('dialog-leaving');
+      window.setTimeout(() => {
+        root.classList.remove('open', 'dialog-leaving');
+        root.replaceChildren();
+      }, 180);
       resolve(value);
     };
 
