@@ -445,22 +445,63 @@ fn account_save(
 
 // ---------------- 登录（WebView 登录窗口 + Cookie 抓取） ----------------
 
+/// 窗口尺寸过渡动画（同步；调用方放线程里）。窗口左上角固定，ease-out 展开。
+fn animate_window_size(
+    window: tauri::Window,
+    from: tauri::LogicalSize<f64>,
+    to: tauri::LogicalSize<f64>,
+    total_ms: u64,
+) {
+    LOGIN_ANIMATING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let frames: u32 = 30;
+    for i in 0..=frames {
+        let t = i as f64 / frames as f64;
+        let e = 1.0 - (1.0 - t).powi(3);
+        let w = from.width + (to.width - from.width) * e;
+        let h = from.height + (to.height - from.height) * e;
+        let _ = window.set_size(tauri::LogicalSize::new(w, h));
+        if i < frames {
+            std::thread::sleep(std::time::Duration::from_millis(total_ms / frames as u64));
+        }
+    }
+    LOGIN_ANIMATING.store(false, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 登录前窗口尺寸（放大/缩回动画用）。
 static LOGIN_ORIG_SIZE: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> =
     std::sync::Mutex::new(None);
 /// 是否已放大（页面加载完成后触发一次放大）。
 static LOGIN_ENLARGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 窗口尺寸动画进行中（期间内嵌视图不跟随 resize，保持预渲染尺寸 → 无重绘黑边）。
+static LOGIN_ANIMATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 关闭内嵌的登录 webview；如果窗口因登录被放大，动画缩回原尺寸。
+/// 关闭内嵌的登录 webview；如果窗口因登录被放大，先动画缩回（内容被裁剪着收回）再移除视图。
 fn close_login_webview(app: &tauri::AppHandle) {
-    for label in ["login-webview", "login-bar"] {
-        if let Some(wv) = app.get_webview(label) {
-            let _ = wv.close();
-        }
-    }
-    if let Some(main_win) = app.get_window("main") {
-        if let Some(orig) = LOGIN_ORIG_SIZE.lock().ok().and_then(|mut g| g.take()) {
-            let _ = main_win.set_size(tauri::LogicalSize::new(orig.width, orig.height));
+    let has_view = app.get_webview("login-webview").is_some();
+    let orig = LOGIN_ORIG_SIZE.lock().ok().and_then(|mut g| g.take());
+    if has_view && orig.is_some() {
+        let handle = app.clone();
+        std::thread::spawn(move || {
+            if let Some(win) = handle.get_window("main") {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                if let Ok(size) = win.inner_size() {
+                    let current = size.to_logical::<f64>(scale);
+                    if (current.width - orig.unwrap().width).abs() > 20.0 {
+                        animate_window_size(win, current, orig.unwrap(), 260);
+                    }
+                }
+            }
+            for label in ["login-webview", "login-bar"] {
+                if let Some(wv) = handle.get_webview(label) {
+                    let _ = wv.close();
+                }
+            }
+        });
+    } else {
+        for label in ["login-webview", "login-bar"] {
+            if let Some(wv) = app.get_webview(label) {
+                let _ = wv.close();
+            }
         }
     }
     LOGIN_ENLARGED.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -524,9 +565,9 @@ async fn login_start(
                     let current = size.to_logical::<f64>(scale);
                     let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
                     if needs_grow {
-                        // 一步到位：窗口直接放大到 16:9（WebView 只重绘一次，无逐帧黑边）
-                        let _ = win.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H));
-                        // 立即同步内嵌视图尺寸，避免中间态
+                        // ① 网页与顶栏先一步设置为最终尺寸（WebView 渲染一次；此时被小窗口裁剪，
+                        //    只露出左上角内容）——之后窗口放大只是「拉开帷幕」露出已渲染内容，
+                        //    WebView 全程不做 resize，所以没有逐帧重绘的黑边。
                         if let Some(page) = handle.get_webview("login-webview") {
                             let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
                             let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
@@ -534,6 +575,14 @@ async fn login_start(
                         if let Some(bar) = handle.get_webview("login-bar") {
                             let _ = bar.set_size(tauri::LogicalSize::new(LOGIN_W, 44.0));
                         }
+                        std::thread::sleep(std::time::Duration::from_millis(80));
+                        // ② 窗口外框平滑展开（ease-out，约 320ms）
+                        animate_window_size(
+                            win,
+                            current,
+                            tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
+                            320,
+                        );
                     }
                 });
             }
@@ -719,6 +768,10 @@ fn main() {
                 let handle = app.handle().clone();
                 main_win.on_window_event(move |event| {
                     if let tauri::WindowEvent::Resized(size) = event {
+                        // 动画进行中：内嵌视图已按最终尺寸预渲染，跳过跟随（否则逐帧 resize 会重绘出黑边）
+                        if LOGIN_ANIMATING.load(std::sync::atomic::Ordering::SeqCst) {
+                            return;
+                        }
                         if let Some(bar) = handle.get_webview("login-bar") {
                             let scale = handle
                                 .get_window("main")
