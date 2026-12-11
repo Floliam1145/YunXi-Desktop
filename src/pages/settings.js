@@ -72,6 +72,20 @@ const SETTINGS = (() => {
   function settings() {
     return state.settings || {};
   }
+  /** 绑定文本设置：input 防抖实时保存（400ms）+ blur 兜底，避免"输入后切页/关窗就丢失" */
+  function bindTextSetting(input, key, transform) {
+    const save = () => setSetting(key, transform(input.value));
+    let timer = 0;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = window.setTimeout(save, 400);
+    });
+    input.addEventListener('blur', () => {
+      clearTimeout(timer);
+      save();
+    });
+  }
+
   function sectionLabel(text) {
     return el('div', 'section-title', text);
   }
@@ -372,9 +386,7 @@ const SETTINGS = (() => {
       const dirInput = el('input', 'input');
       dirInput.placeholder = '留空使用系统临时目录';
       dirInput.value = String(view.saveDir || settings().save_dir || '');
-      dirInput.addEventListener('change', () => {
-        setSetting('save_dir', dirInput.value.trim());
-      });
+      bindTextSetting(dirInput, 'save_dir', (v) => v.trim());
       const pickBtn = button('选择…', 'btn btn-sm btn-outline', async () => {
         try {
           let picked = null;
@@ -424,7 +436,7 @@ const SETTINGS = (() => {
       const mirror = el('input', 'input');
       mirror.placeholder = '留空使用内置镜像（https://cdn.gh-proxy.org/）';
       mirror.value = String(view.mirrorPrefix || settings().mirror_prefix || '');
-      mirror.addEventListener('change', () => setSetting('mirror_prefix', mirror.value.trim()));
+      bindTextSetting(mirror, 'mirror_prefix', (v) => v.trim());
       card.append(mirror);
       card.append(el('div', 'hint', '用于更新检查/引擎下载直连失败时的兜底加速。'));
       card.append(el('div', 'divider'));
@@ -433,7 +445,7 @@ const SETTINGS = (() => {
       token.type = 'password';
       token.placeholder = '可选：填写后提高 GitHub API 限额（60 → 5000 次/小时）';
       token.value = String(view.githubToken || settings().github_token || '');
-      token.addEventListener('change', () => setSetting('github_token', token.value.trim()));
+      bindTextSetting(token, 'github_token', (v) => v.trim());
       card.append(token);
     } else if (sectionId === 'appearance') {
       card.append(sectionLabel('主题色'));
