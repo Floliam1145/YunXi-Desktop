@@ -325,13 +325,27 @@ const ACCOUNTS = (() => {
         pwdTab.classList.toggle('seg-active', next === 'pwd');
         if (allowSms) smsTab.classList.toggle('seg-active', next === 'sms');
         err.hidden = true;
-        // 旧面板立即隐藏（避免残留布局），新面板淡入
+
+        // 高度平滑过渡：记录旧高度 → 切换内容 → 从旧高度过渡到新高度
+        const h0 = box.offsetHeight;
         from.hidden = true;
         to.hidden = false;
+        const h1 = box.offsetHeight;
+        box.style.transition = 'height .22s cubic-bezier(.2,.7,.3,1)';
+        box.style.overflow = 'hidden';
+        box.style.height = h0 + 'px';
+        void box.offsetHeight; // 强制重排，让 height 从旧值开始
+        box.style.height = h1 + 'px';
+        // 新面板淡入
         to.classList.remove('panel-fade-in');
-        void to.offsetWidth; // 强制重排以重启动画
+        void to.offsetWidth;
         to.classList.add('panel-fade-in');
-        window.setTimeout(() => to.classList.remove('panel-fade-in'), 240);
+        window.setTimeout(() => {
+          box.style.height = '';
+          box.style.overflow = '';
+          box.style.transition = '';
+          to.classList.remove('panel-fade-in');
+        }, 240);
         (next === 'pwd' ? acc : phone).focus();
       }
 
