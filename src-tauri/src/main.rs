@@ -448,6 +448,8 @@ fn account_save(
 /// 登录前窗口尺寸（放大/缩回动画用）。
 static LOGIN_ORIG_SIZE: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> =
     std::sync::Mutex::new(None);
+/// 是否已放大（页面加载完成后触发一次放大）。
+static LOGIN_ENLARGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 窗口尺寸过渡动画（ease-out cubic，约 300ms）。
 fn animate_window_size(
@@ -487,6 +489,7 @@ fn close_login_webview(app: &tauri::AppHandle) {
             }
         }
     }
+    LOGIN_ENLARGED.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// 网页登录：在**主窗口内**内嵌一个浏览器视图加载登录页（不是弹窗），
@@ -502,24 +505,17 @@ async fn login_start(
     close_login_webview(&app);
     let session_id = hub.start(&platform);
     let window = app.get_window("main").ok_or("主窗口不存在")?;
-    // 登录时把窗口动画放大到 16:9（1280x720）以便完整显示登录页；结束后缩回
+    // 记录原尺寸（登录结束缩回用）；先按当前尺寸内嵌显示网页，页面加载完成后再放大到 16:9
     let scale = window.scale_factor().unwrap_or(1.0);
     let size = window.inner_size().map_err(|e| e.to_string())?;
     let current = size.to_logical::<f64>(scale);
-    const LOGIN_W: f64 = 1280.0;
-    const LOGIN_H: f64 = 720.0;
-    if current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0 {
-        if let Ok(mut g) = LOGIN_ORIG_SIZE.lock() {
-            if g.is_none() {
-                *g = Some(current);
-            }
+    if let Ok(mut g) = LOGIN_ORIG_SIZE.lock() {
+        if g.is_none() {
+            *g = Some(current);
         }
-        animate_window_size(window.clone(), current, tauri::LogicalSize::new(LOGIN_W, LOGIN_H), 300);
-        std::thread::sleep(std::time::Duration::from_millis(330));
     }
-    // 动画后再取最终尺寸并换算逻辑像素（add_child 用逻辑像素）
-    let size = window.inner_size().map_err(|e| e.to_string())?;
-    let logical = size.to_logical::<f64>(window.scale_factor().unwrap_or(scale));
+    LOGIN_ENLARGED.store(false, std::sync::atomic::Ordering::SeqCst);
+    let logical = current;
     let width = logical.width;
     let height = logical.height;
     const BAR_H: f64 = 44.0;
@@ -533,10 +529,36 @@ async fn login_start(
 
     // 下方登录网页
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
+    const LOGIN_W: f64 = 1280.0;
+    const LOGIN_H: f64 = 720.0;
     let page = tauri::webview::WebviewBuilder::new(
         "login-webview",
         tauri::WebviewUrl::External(parsed),
-    );
+    )
+    .on_page_load(|webview, payload| {
+        // 登录网页加载完成后，再把窗口平滑放大到 16:9（顺序：先出网页，后放大）
+        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
+            && !LOGIN_ENLARGED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(orig) = LOGIN_ORIG_SIZE.lock().ok().and_then(|mut g| *g) {
+                let handle = webview.app_handle();
+                if let Some(win) = handle.get_window("main") {
+                    let scale = win.scale_factor().unwrap_or(1.0);
+                    if let Ok(size) = win.inner_size() {
+                        let current = size.to_logical::<f64>(scale);
+                        if current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0 {
+                            animate_window_size(
+                                win,
+                                current,
+                                tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
+                                320,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
     window
         .add_child(
             page,
