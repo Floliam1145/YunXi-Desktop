@@ -26,7 +26,7 @@
 | 版本 | 文件 | 说明 |
 | --- | --- | --- |
 | **安装版**（推荐） | `YunXi-<版本>-x64-setup.exe` | 双击安装：按当前用户安装到 `%LOCALAPPDATA%\YunXi`，创建开始菜单与桌面快捷方式，可从「应用和功能」卸载。静默安装加 `/S` |
-| 便携版 | `YunXi-便携版-<版本>.zip` | 免安装：解压后运行 `YunXi.exe` |
+| 便携版 | `YunXi-portable-<版本>.zip` | 免安装：解压后运行 `YunXi/YunXi.exe` |
 
 系统要求：Windows 10 / 11（x64）。首次启动会自动检测并安装 WebView2 运行环境。
 
