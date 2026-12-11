@@ -1486,18 +1486,110 @@ function onDownloadProgress(payload) {
   paintJob(fileName);
 }
 
-/** 下载单个分享文件：pan_download 阻塞到完成，期间靠 download-progress 更新进度 */
+/**
+ * 「获取下载链接」进度对话框：loading → 成功确认 / 失败重试（夸克转存失败可改用免转存）。
+ * 返回 { url, name, size, noSave } 或 null（取消）。
+ */
+function prepareLinkDialog(file, index) {
+  return new Promise((resolve) => {
+    const fileName = String(file.file_name || '');
+    const overlay = el('div', 'dialog-overlay');
+    const box = el('div', 'dialog');
+    box.append(el('div', 'dialog-title', '获取下载链接'));
+    const body = el('div', 'dialog-body stack');
+    const status = el('div', 'fetch-status');
+    const detail = el('div', 'hint');
+    const err = el('div', 'err');
+    err.hidden = true;
+    body.append(status, detail, err);
+    box.append(body);
+    const actions = el('div', 'dialog-actions');
+    box.append(actions);
+    overlay.append(box);
+    document.body.append(overlay);
+
+    const close = (value) => {
+      overlay.classList.add('dialog-leaving');
+      window.setTimeout(() => {
+        overlay.remove();
+        resolve(value);
+      }, 180);
+    };
+    const showLoading = () => {
+      actions.replaceChildren(button('取消', 'btn btn-ghost', () => close(null)));
+      status.textContent = '正在获取下载链接…';
+      status.classList.add('loading');
+      detail.textContent = fileName + (file.size ? ' · ' + fmtSize(file.size) : '');
+      err.hidden = true;
+    };
+    const showReady = (result) => {
+      actions.replaceChildren();
+      status.textContent = '已获取下载链接' + (result.noSave ? '（免转存）' : '');
+      status.classList.remove('loading');
+      detail.textContent = (result.name || fileName) + (result.size ? ' · ' + fmtSize(result.size) : '');
+      err.hidden = true;
+      actions.append(
+        button('取消', 'btn btn-ghost', () => close(null)),
+        button('开始下载', 'btn', () => close(result))
+      );
+    };
+    const showError = (message, canRetryNoSave) => {
+      actions.replaceChildren();
+      status.textContent = '获取下载链接失败';
+      status.classList.remove('loading');
+      err.hidden = false;
+      err.textContent = message;
+      actions.append(button('取消', 'btn btn-ghost', () => close(null)));
+      if (canRetryNoSave) {
+        actions.append(button('改用免转存下载', 'btn btn-outline', () => runFetch(true)));
+      }
+      actions.append(button('重试', 'btn', () => runFetch(false)));
+    };
+
+    let forceNoSave = false;
+    async function runFetch(noSave) {
+      forceNoSave = noSave;
+      showLoading();
+      try {
+        const result = await invoke('pan_prepare_link', {
+          shareUrl: currentShareUrl(),
+          cookie: '',
+          pdirFid: currentDirFid(),
+          fileIndex: index,
+          forceNoSave,
+        });
+        showReady(result || {});
+      } catch (e) {
+        // 后端失败时可能返回 JSON 字符串 { message, canRetryNoSave }
+        let message = errorText(e);
+        let canRetryNoSave = false;
+        try {
+          const parsed = JSON.parse(String(e));
+          if (parsed && parsed.message) message = String(parsed.message);
+          if (parsed && parsed.canRetryNoSave) canRetryNoSave = true;
+        } catch (_) {}
+        showError(message, canRetryNoSave && !forceNoSave);
+      }
+    }
+    runFetch(false);
+  });
+}
+
+/** 下载单个分享文件：先取链（进度对话框）→ 再下载，期间靠 download-progress 更新进度 */
 async function startFileDownload(file, index) {
   const fileName = String(file.file_name || '');
   const existing = dlJobs.get(fileName);
   if (existing && existing.active) return;
+
+  const prepared = await prepareLinkDialog(file, index);
+  if (!prepared || !prepared.url) return;
 
   const job = {
     active: true,
     done: false,
     error: '',
     downloaded: 0,
-    total: num(file.size),
+    total: num(prepared.size !== undefined ? prepared.size : file.size),
     path: '',
   };
   dlJobs.set(fileName, job);
@@ -1505,11 +1597,9 @@ async function startFileDownload(file, index) {
 
   try {
     const savePath = String(setting('save_dir', '') || '');
-    const saved = await invoke('pan_download', {
-      shareUrl: currentShareUrl(),
-      cookie: '',
-      pdirFid: currentDirFid(),
-      fileIndex: index,
+    const saved = await invoke('pan_download_url', {
+      url: prepared.url,
+      fileName: prepared.name || fileName,
       saveDir: savePath,
       useAria2: currentEngine() === 'aria2',
       threads: currentThreads(),

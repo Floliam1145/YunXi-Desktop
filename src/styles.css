@@ -1543,3 +1543,14 @@ button:focus:not(:focus-visible) {
 @keyframes browse-back { from { opacity: 0; transform: translateX(-22px); } to { opacity: 1; transform: none; } }
 .browse-in { animation: browse-in .24s cubic-bezier(.2,.7,.3,1); }
 .browse-back { animation: browse-back .24s cubic-bezier(.2,.7,.3,1); }
+
+/* 获取下载链接进度 */
+.fetch-status { font-size: 14px; font-weight: 600; }
+.fetch-status.loading::after { content: ''; display: inline-block; width: 12px; height: 12px; margin-left: 8px; border: 2px solid var(--primary, #6750A4); border-top-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* 切换开关 */
+.switch { width: 44px; height: 24px; border-radius: 999px; border: 1px solid var(--outline-variant, #49454F); background: var(--surface2, #211F26); position: relative; cursor: pointer; transition: background .2s ease, border-color .2s ease; flex: none; padding: 0; }
+.switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--variant, #CAC4D0); transition: transform .2s cubic-bezier(.2,.7,.3,1), background .2s ease; }
+.switch.on { background: var(--primary, #6750A4); border-color: transparent; }
+.switch.on::after { transform: translateX(20px); background: #fff; }

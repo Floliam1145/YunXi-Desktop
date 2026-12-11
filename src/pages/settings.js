@@ -427,6 +427,30 @@ const SETTINGS = (() => {
       dirRow.append(pickBtn);
       card.append(dirRow);
       card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
+
+      card.append(el('div', 'divider'));
+      card.append(sectionLabel('夸克免转存下载'));
+      const noSaveRow = el('div', 'row-between');
+      const noSaveLeft = el('div', 'grow');
+      noSaveLeft.append(el('div', 'list-row-title', '免转存获取下载链接'));
+      noSaveLeft.append(el('div', 'list-row-sub', '直接换下载直链，不把文件转存进你的网盘（推荐）'));
+      noSaveRow.append(noSaveLeft);
+      const noSaveToggle = button('', 'switch', () => {});
+      noSaveToggle.setAttribute('role', 'switch');
+      const syncNoSave = (on) => {
+        noSaveToggle.classList.toggle('on', on);
+        noSaveToggle.setAttribute('aria-checked', on ? 'true' : 'false');
+      };
+      let noSaveOn = String(settings().quark_no_save_download || 'true') !== 'false';
+      syncNoSave(noSaveOn);
+      noSaveToggle.addEventListener('click', async () => {
+        noSaveOn = !noSaveOn;
+        syncNoSave(noSaveOn);
+        await setSetting('quark_no_save_download', noSaveOn ? 'true' : 'false');
+      });
+      noSaveRow.append(noSaveToggle);
+      card.append(noSaveRow);
+      card.append(el('div', 'hint', '关闭后改为「转存到临时目录再取链」；若转存失败，下载时会提示是否改用免转存。'));
     } else if (sectionId === 'network') {
       card.append(sectionLabel('GitHub 镜像前缀'));
       const mirror = el('input', 'input');

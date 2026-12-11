@@ -106,6 +106,122 @@ fn emit_progress(app: &tauri::AppHandle, file_name: &str, downloaded: u64, total
     );
 }
 
+/// 获取下载直链（解析页进度对话框用）：
+/// 夸克默认免转存；设置里关掉免转存时走「转存 → 等任务 → 取链」，
+/// 失败时返回 `canRetryNoSave=true` 让前端提示「改用免转存下载」。
+#[tauri::command]
+async fn pan_prepare_link(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    share_url: String,
+    cookie: String,
+    pdir_fid: String,
+    file_index: usize,
+    force_no_save: bool,
+) -> Result<serde_json::Value, String> {
+    let platform = platform_of_url(&share_url).unwrap_or_default();
+    let cookie = if cookie.trim().is_empty() {
+        accounts.to_cookie(&platform)
+    } else {
+        cookie
+    };
+    let kind = yunx_core::pan::detect(&share_url);
+    let is_quark = kind == Some(yunx_core::pan::PanKind::Quark);
+    let no_save_setting = yunx_core::settings::Settings::load().quark_no_save_download;
+
+    // 夸克走转存模式（设置关掉免转存，且未强制免转存）
+    if is_quark && !force_no_save && !no_save_setting {
+        match yunx_core::pan_dispatch::quark_share_link_with_save(
+            &share_url, &cookie, &pdir_fid, file_index,
+        )
+        .await
+        {
+            Ok((file, url, _cleanup)) => Ok(serde_json::json!({
+                "name": file.name,
+                "size": file.size,
+                "url": url,
+                "platform": platform,
+                "noSave": false,
+            })),
+            Err(e) => Err(serde_json::json!({
+                "message": format!("{e}"),
+                "canRetryNoSave": true,
+            })
+            .to_string()),
+        }
+    } else {
+        let (file, url) =
+            yunx_core::pan_dispatch::share_link(&share_url, &cookie, &pdir_fid, file_index)
+                .await
+                .map_err(|e| {
+                    serde_json::json!({
+                        "message": format!("{e:#}"),
+                        "canRetryNoSave": is_quark && no_save_setting,
+                    })
+                    .to_string()
+                })?;
+        Ok(serde_json::json!({
+            "name": file.name,
+            "size": file.size,
+            "url": url,
+            "platform": platform,
+            "noSave": is_quark && (force_no_save || no_save_setting),
+        }))
+    }
+}
+
+/// 用已取到的直链开始下载（分片/aria2/gopeed），进度事件推送。
+#[tauri::command]
+async fn pan_download_url(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: String,
+    save_dir: String,
+    use_aria2: bool,
+    threads: u32,
+) -> Result<String, String> {
+    let dir = if save_dir.trim().is_empty() {
+        std::env::temp_dir().join("yunx-rs")
+    } else {
+        std::path::PathBuf::from(save_dir.trim())
+    };
+    let _ = std::fs::create_dir_all(&dir);
+    if use_aria2 {
+        let aria = yunx_core::aria2::Aria2::start()
+            .await
+            .map_err(|e| e.to_string())?;
+        let gid = aria
+            .add_uri(&url, &file_name, &[], Some(dir.as_path()))
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            let st = aria.tell_status(&gid).await.map_err(|e| e.to_string())?;
+            emit_progress(&app, &file_name, st.completed, if st.total > 0 { Some(st.total) } else { None });
+            match st.status.as_str() {
+                "complete" => return Ok(dir.join(&file_name).to_string_lossy().to_string()),
+                "error" | "removed" => return Err(format!("aria2 任务结束（{}）{}", st.status, st.error)),
+                _ => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
+    let app2 = app.clone();
+    let name2 = file_name.clone();
+    let on_progress = move |p: yunx_core::download::Progress| {
+        emit_progress(&app2, &name2, p.downloaded, p.total);
+    };
+    let path = yunx_core::download::fetch_to_file_parallel(
+        &url,
+        &file_name,
+        &dir,
+        &[],
+        threads as usize,
+        on_progress,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 /// 立即下载（解析页）：分片引擎，进度事件推送。
 #[tauri::command]
 async fn pan_download(
@@ -1163,6 +1279,8 @@ fn main() {
             video_download,
             pan_list,
             pan_download,
+            pan_prepare_link,
+            pan_download_url,
             github_parse,
             download,
             task_list,

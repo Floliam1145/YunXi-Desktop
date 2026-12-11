@@ -166,6 +166,46 @@ pub async fn list(url: &str, cookie: &str, pdir_fid: &str) -> Result<Vec<PanFile
     }
 }
 
+/// 转存取链（夸克专用）：建临时目录 → 转存 → 等任务 → 个人盘取链。
+/// 返回 (文件, 直链, 临时目录 fid 用于下载后清理)。
+pub async fn quark_share_link_with_save(
+    url: &str,
+    cookie: &str,
+    pdir_fid: &str,
+    index: usize,
+) -> Result<(PanFile, String, Option<String>)> {
+    let share = crate::quark::parse_share_url(url)?;
+    let (token, files) = crate::quark::list_share_with_token(&share, cookie, pdir_fid).await?;
+    let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+    let file = PanFile {
+        fid: f.fid.clone(),
+        name: f.file_name.clone(),
+        size: f.size,
+        dir: f.dir,
+    };
+    if file.dir {
+        bail!("这是目录，请点进目录后选择文件");
+    }
+    let dir_name = format!(
+        "tr_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let temp_fid = crate::quark::create_sub_dir(cookie, "0", &dir_name).await?;
+    let task_id = crate::quark::save_share(&share, &token, f, pdir_fid, &temp_fid, cookie).await?;
+    let saved_fid = match crate::quark::wait_save_task(&task_id, cookie).await? {
+        Some(fid) => Some(fid),
+        None => crate::quark::find_file_in_dir(cookie, &temp_fid, &f.file_name)
+            .await?
+            .map(|x| x.fid),
+    }
+    .ok_or_else(|| anyhow::anyhow!("转存后找不到文件（可能转存失败）"))?;
+    let link = crate::quark::personal_download_link(&saved_fid, cookie).await?;
+    Ok((file, link, Some(temp_fid)))
+}
+
 /// 免转存取链（自动分发）。GitHub 返回原 URL。
 pub async fn share_link(url: &str, cookie: &str, pdir_fid: &str, index: usize) -> Result<(PanFile, String)> {
     let kind = kind_of(url)?;
