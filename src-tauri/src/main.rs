@@ -591,7 +591,8 @@ fn slide_in_login_bar(app: &tauri::AppHandle, width: f64, bar_h: f64) {
         return;
     }
     let bar_url = tauri::WebviewUrl::App("/login-bar.html".into());
-    let bar = tauri::webview::WebviewBuilder::new("login-bar", bar_url);
+    let bar = tauri::webview::WebviewBuilder::new("login-bar", bar_url)
+        .background_color(tauri::window::Color(11, 10, 15, 255));
     if win
         .add_child(bar, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(width, 1.0))
         .is_err()
@@ -702,6 +703,7 @@ async fn login_start(
         "login-webview",
         tauri::WebviewUrl::External(parsed),
     )
+    .background_color(tauri::window::Color(11, 10, 15, 255))
     .initialization_script(veil_script)
     .on_page_load(|webview, payload| {
         // 每次页面加载完成：首次做展开动画（黑场中进行），之后页面跳转只需淡出黑罩
@@ -998,7 +1000,7 @@ fn main() {
     // - --disable-features=CalculateNativeWinOcclusion：规避窗口遮挡后恢复时的白屏/闪白
     std::env::set_var(
         "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-        "--disable-gpu --disable-features=CalculateNativeWinOcclusion",
+        "--disable-gpu --disable-accelerated-2d-canvas --disable-features=CalculateNativeWinOcclusion",
     );
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
