@@ -720,9 +720,11 @@ async fn login_start(
                         let current = size.to_logical::<f64>(scale);
                         let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
                         if needs_grow {
-                        // ① 展开期间把登录页移出屏幕：窗口只显示主界面黑罩（纯黑场），
-                        //    WebView2 完全不做 resize 重绘 —— 彻底消除展开瞬间的闪白。
+                        // ① 展开期间把登录页移出屏幕：窗口只显示主界面黑罩（纯黑场）。
+                        //    先把尺寸设为最终值（屏幕外渲染好），移回时只改位置、不触发 resize，
+                        //    避免移入瞬间的重绘闪白。
                         if let Some(page) = handle.get_webview("login-webview") {
+                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
                             let _ = page.set_position(tauri::LogicalPosition::new(-20000.0, -20000.0));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(40));
@@ -735,9 +737,8 @@ async fn login_start(
                             340,
                         );
                         let _ = win.set_background_color(None);
-                        // ③ 登录页移回全尺寸并就位（此时页面内黑罩仍覆盖，无缝衔接）
+                        // ③ 登录页移回就位（尺寸已在屏幕外设好，这里只移动位置 → 无 resize 重绘）
                         if let Some(page) = handle.get_webview("login-webview") {
-                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
                             let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(30));

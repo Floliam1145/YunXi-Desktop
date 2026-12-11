@@ -756,7 +756,13 @@ const ACCOUNTS = (() => {
           resolve(value);
         }, 180);
       };
-      actions.append(button('关闭', 'btn btn-ghost', () => closeDialog(false)));
+      const addBtn = button('添加账号', 'btn btn-outline', () => {
+        closeDialog(false);
+        const webLogin = supportsWebLogin(platform.id);
+        if (webLogin) startLogin(platform.id, true);
+        else startPasswordLogin(platform);
+      });
+      actions.append(button('关闭', 'btn btn-ghost', () => closeDialog(false)), addBtn);
       box.append(actions);
       overlay.append(box);
       document.body.append(overlay);
