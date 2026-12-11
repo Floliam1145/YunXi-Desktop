@@ -23,6 +23,12 @@ pub struct Settings {
     pub window_height: f64,
     /// 夸克取链方式：true=免转存（直接换直链不写入网盘）；默认关闭（走转存）
     pub quark_no_save_download: bool,
+    /// 引擎独立线程数：内置分片
+    pub threads_builtin: u32,
+    /// 引擎独立线程数：aria2（上限 16）
+    pub threads_aria2: u32,
+    /// 引擎独立线程数：gopeed
+    pub threads_gopeed: u32,
 }
 
 impl Default for Settings {
@@ -38,6 +44,9 @@ impl Default for Settings {
             window_width: 480.0,
             window_height: 900.0,
             quark_no_save_download: false,
+            threads_builtin: 8,
+            threads_aria2: 16,
+            threads_gopeed: 16,
         }
     }
 }
@@ -80,7 +89,7 @@ impl Settings {
             "engine" => self.engine = value.to_string(),
             "threads" => {
                 if let Ok(n) = value.parse::<u32>() {
-                    self.threads = n.clamp(1, 2048);
+                    self.threads = n.clamp(1, 16384);
                 }
             }
             "save_dir" => self.save_dir = value.to_string(),
@@ -97,6 +106,21 @@ impl Settings {
                 }
             }
             "quark_no_save_download" => self.quark_no_save_download = value == "true" || value == "1",
+            "threads_builtin" => {
+                if let Ok(v) = value.parse::<u32>() {
+                    self.threads_builtin = v.clamp(1, 16384);
+                }
+            }
+            "threads_aria2" => {
+                if let Ok(v) = value.parse::<u32>() {
+                    self.threads_aria2 = v.clamp(1, 16);
+                }
+            }
+            "threads_gopeed" => {
+                if let Ok(v) = value.parse::<u32>() {
+                    self.threads_gopeed = v.clamp(1, 16384);
+                }
+            }
             _ => {}
         }
         let _ = self.save();

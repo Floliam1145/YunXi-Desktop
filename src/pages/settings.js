@@ -297,20 +297,27 @@ const SETTINGS = (() => {
       }
 
       card.append(el('div', 'divider'));
-      // —— 线程数：滑块 + 数字 + 3 个常用档位 ——
-      card.append(sectionLabel('线程数'));
-      const MAX_THREADS = 2048;
-      let threadVal = Math.max(1, Math.min(MAX_THREADS, Number(settings().threads || 8)));
-      const logger = (n) => Math.log2(Math.max(1, n));
-      const pctOf = (n) => (logger(n) / logger(MAX_THREADS)) * 100;
-      const threadOf = (pct) => Math.round(Math.pow(2, (pct / 100) * logger(MAX_THREADS)));
+      // —— 线程数：三个引擎各自独立（滑动条范围随引擎）——
+      const engineNow = String(settings().engine || 'builtin');
+      const threadKey = engineNow === 'aria2' ? 'threads_aria2' : engineNow === 'gopeed' ? 'threads_gopeed' : 'threads_builtin';
+      const ENGINE_NAME = { builtin: '内置分片', aria2: 'Aria2', gopeed: 'Gopeed' };
+      card.append(sectionLabel('线程数（' + ENGINE_NAME[engineNow] + '）'));
+      // 档位：滑块的每一格就是一个线程数档位（2 的幂）
+      const LEVELS = engineNow === 'aria2' ? [1, 2, 4, 8, 16] : [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384];
+      const MAX_THREADS = LEVELS[LEVELS.length - 1];
+      const nearestLevel = (n) => {
+        let best = LEVELS[0];
+        for (const l of LEVELS) if (Math.abs(Math.log2(l) - Math.log2(n)) < Math.abs(Math.log2(best) - Math.log2(n))) best = l;
+        return best;
+      };
+      let threadVal = nearestLevel(Math.max(1, Math.min(MAX_THREADS, Number(settings()[threadKey] || (engineNow === 'builtin' ? 8 : 16)))));
       const threadRow = el('div', 'thread-row');
       threadRow.append(el('span', 'hint', '少'));
       const slider = document.createElement('input');
       slider.type = 'range';
       slider.min = '0';
-      slider.max = '100';
-      slider.step = '0.1';
+      slider.max = String(LEVELS.length - 1);
+      slider.step = '1';
       slider.className = 'thread-slider';
       const numInput = document.createElement('input');
       numInput.type = 'number';
@@ -318,41 +325,45 @@ const SETTINGS = (() => {
       numInput.max = String(MAX_THREADS);
       numInput.className = 'input thread-num';
       threadRow.append(slider, el('span', 'hint', '多'), numInput, el('span', 'hint', '线程'));
-      const updateFill = (pct) => slider.style.setProperty('--fill', pct.toFixed(1) + '%');
-      const syncFromValue = (n) => {
-        threadVal = Math.max(1, Math.min(MAX_THREADS, Math.round(Number(n) || 1)));
-        numInput.value = String(threadVal);
-        const pct = pctOf(threadVal);
-        slider.value = String(pct);
-        updateFill(pct);
+      const updateFill = (idx) => slider.style.setProperty('--fill', ((idx / Math.max(1, LEVELS.length - 1)) * 100).toFixed(1) + '%');
+      const idxOfValue = (v) => {
+        const i = LEVELS.indexOf(nearestLevel(v));
+        return i >= 0 ? i : 0;
       };
-      slider.addEventListener('input', () => {
-        numInput.value = String(threadOf(Number(slider.value)));
-        updateFill(Number(slider.value));
-      });
-      slider.addEventListener('change', () => {
-        threadVal = threadOf(Number(slider.value));
-        setSetting('threads', String(threadVal));
-      });
+      const syncFromIndex = (idx) => {
+        const i = Math.max(0, Math.min(LEVELS.length - 1, Math.round(idx)));
+        threadVal = LEVELS[i];
+        numInput.value = String(threadVal);
+        slider.value = String(i);
+        updateFill(i);
+        const presetEl = document.getElementById('thread-presets');
+        if (presetEl) {
+          [...presetEl.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === threadVal));
+        }
+      };
+      slider.addEventListener('input', () => syncFromIndex(Number(slider.value)));
+      slider.addEventListener('change', () => setSetting(threadKey, String(threadVal)));
       numInput.addEventListener('change', () => {
-        syncFromValue(numInput.value);
-        setSetting('threads', String(threadVal));
+        threadVal = nearestLevel(Math.max(1, Math.min(MAX_THREADS, Math.round(Number(numInput.value) || 1))));
+        syncFromIndex(idxOfValue(threadVal));
+        setSetting(threadKey, String(threadVal));
       });
-      syncFromValue(threadVal);
+      syncFromIndex(idxOfValue(threadVal));
       card.append(threadRow);
       const preset = el('div', 'chips');
-      [8, 16, 64, 256].forEach((n) => {
+      preset.id = 'thread-presets';
+      const presets = engineNow === 'aria2' ? [2, 4, 8, 16] : [8, 16, 64, 256, 1024];
+      presets.forEach((n) => {
         const b = button(String(n), 'chip chip-outline', () => {
-          syncFromValue(n);
-          setSetting('threads', String(threadVal));
-          [...preset.children].forEach((c) => c.classList.toggle('chip-primary', c === b));
+          syncFromIndex(idxOfValue(n));
+          setSetting(threadKey, String(threadVal));
         });
         b.dataset.n = String(n);
         preset.append(b);
       });
       [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === threadVal));
       card.append(preset);
-      card.append(el('div', 'hint', '滑块按对数刻度（每拖一格翻倍），也可直接输入精确值；建议 8~64，超大值仅适合极大带宽。'));
+      card.append(el('div', 'hint', engineNow === 'aria2' ? 'Aria2 单服务器最多 16 连接；建议 8~16。' : engineNow === 'gopeed' ? 'Gopeed 建议 8~64；过大值收益有限。' : '滑块按对数刻度（每拖一格翻倍），也可直接输入精确值；建议 8~64，超大值仅适合极大带宽。'));
 
       card.append(el('div', 'divider'));
       // —— 保存目录 ——

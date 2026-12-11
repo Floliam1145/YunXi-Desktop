@@ -28,6 +28,9 @@ const DEFAULT_SETTINGS = {
   bg_color: '', // 自定义背景色（hex）
   engine: 'builtin', // builtin | aria2 | gopeed
   threads: 8,
+  threads_builtin: 8,
+  threads_aria2: 16,
+  threads_gopeed: 16,
   save_dir: '',
   mirror_prefix: '',
 };
@@ -386,6 +389,12 @@ function normalizeSettings(raw) {
   if (engine !== undefined) out.engine = String(engine);
   const threads = pick('threads');
   if (threads !== undefined) out.threads = num(threads, out.threads);
+  const tb = pick('threads_builtin');
+  if (tb !== undefined) out.threads_builtin = num(tb, out.threads_builtin);
+  const ta = pick('threads_aria2');
+  if (ta !== undefined) out.threads_aria2 = num(ta, out.threads_aria2);
+  const tg = pick('threads_gopeed');
+  if (tg !== undefined) out.threads_gopeed = num(tg, out.threads_gopeed);
   const saveDir = pick('save_dir', 'saveDir');
   if (saveDir !== undefined) out.save_dir = String(saveDir || '');
   const mirror = pick('mirror_prefix', 'mirrorPrefix');
@@ -431,8 +440,12 @@ function currentEngine() {
 }
 
 function currentThreads() {
-  const value = Math.round(num(setting('threads', 8), 8));
-  return Math.min(32, Math.max(1, value || 8));
+  // 三个引擎各自独立的线程数设置
+  const engine = String(setting('engine', 'builtin') || 'builtin');
+  const key = engine === 'aria2' ? 'threads_aria2' : engine === 'gopeed' ? 'threads_gopeed' : 'threads_builtin';
+  const limit = engine === 'aria2' ? 16 : 16384;
+  const value = Math.round(num(setting(key, engine === 'builtin' ? 8 : 16), 16));
+  return Math.min(limit, Math.max(1, value || 8));
 }
 
 /* --------------------------- 4. 轻提示与对话框 --------------------------- */
@@ -1226,7 +1239,7 @@ function buildVideoView() {
             headers: Array.isArray(stream.headers) ? stream.headers : [],
             saveDir: String((Yunx.state.settings && Yunx.state.settings.save_dir) || ''),
             engine: String((Yunx.state.settings && Yunx.state.settings.engine) || 'builtin'),
-            threads: Number((Yunx.state.settings && Yunx.state.settings.threads) || 8),
+            threads: currentThreads(),
           });
           toast('已加入下载队列：' + name, 'success');
         } catch (err) {

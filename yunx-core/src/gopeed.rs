@@ -197,7 +197,7 @@ impl Gopeed {
             opts.insert("path".into(), json!(dir.to_string_lossy()));
         }
         if threads > 0 {
-            opts.insert("threads".into(), json!(threads.clamp(1, 256)));
+            opts.insert("threads".into(), json!(threads.clamp(1, 16384)));
         }
         let body = json!({
             "req": { "url": url, "extra": { "method": "GET", "header": header_map } },
