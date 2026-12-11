@@ -163,7 +163,7 @@ async fn pan_download(
             &file.name,
             &dir,
             &[],
-            threads.clamp(1, 64) as usize,
+            threads.clamp(1, 2048) as usize,
             |p| emit_progress(&app, &file.name, p.downloaded, p.total),
         )
         .await

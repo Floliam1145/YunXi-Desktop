@@ -1437,3 +1437,17 @@ button:focus:not(:focus-visible) {
 /* ===== 引擎详情卡 ===== */
 .engine-card { padding: 12px 14px; border-radius: 14px; background: var(--surface2); display: flex; flex-direction: column; gap: 6px; }
 .engine-path { font-size: 11px; color: var(--variant, #CAC4D0); word-break: break-all; opacity: .85; }
+
+/* ===== 线程数滑块 ===== */
+.thread-row { display: flex; align-items: center; gap: 10px; }
+.thread-row .hint { flex: none; }
+.thread-slider { flex: 1; -webkit-appearance: none; appearance: none; height: 6px; border-radius: 3px;
+  background: linear-gradient(to right, var(--primary) 0%, var(--primary) var(--fill, 8%), var(--surface2) var(--fill, 8%), var(--surface2) 100%);
+  outline: none; }
+.thread-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 18px; height: 18px;
+  border-radius: 50%; background: var(--primary); border: 2px solid var(--on); cursor: pointer;
+  box-shadow: 0 2px 6px rgba(0,0,0,.35); }
+.thread-value { min-width: 44px; text-align: center; flex: none; }
+
+/* 线程数数字输入框 */
+.thread-num { width: 84px; flex: none; text-align: center; }

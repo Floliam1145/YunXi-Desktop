@@ -341,7 +341,7 @@ impl TaskManager {
                     created_at: now_millis(),
                 },
                 save_dir,
-                threads: threads.clamp(1, 64),
+                threads: threads.clamp(1, 2048),
                 headers,
             };
             st.tasks.insert(id, TaskRecord::from_stored(data));
@@ -783,7 +783,7 @@ async fn builtin_transfer(mgr: &TaskManager, rec: &TaskRecord, seq: u64) -> Resu
     let flat = flat_file_name(&rec.data.task.name);
     let url = rec.data.task.url.clone();
     let headers = rec.data.headers.clone();
-    let threads = rec.data.threads.clamp(1, 64) as usize;
+    let threads = rec.data.threads.clamp(1, 2048) as usize;
 
     let result = download::fetch_to_file_parallel(
         &url,

@@ -250,6 +250,17 @@ const SETTINGS = (() => {
       );
 
       const current = String(settings().engine || 'builtin');
+      const currentLabel = current === 'builtin' ? '内置分片引擎' : current === 'aria2' ? 'Aria2' : 'Gopeed';
+      const currentState = (() => {
+        if (current === 'builtin') return '内置（无需部署）';
+        const st = view.engine[current] || {};
+        if (!st.installed) return '未安装（使用前需一键准备）';
+        return st.running ? '运行中' : '已安装（未启动）';
+      })();
+      const nowRow = el('div', 'row');
+      nowRow.append(el('span', 'badge badge-ok', '当前使用'));
+      nowRow.append(el('span', 'list-row-sub', currentLabel + ' · ' + currentState));
+      card.append(nowRow);
       const ENGINE_DETAILS = {
         builtin: {
           desc: '内置分片引擎：Range 多线程 + 写后校验，服务器不支持 Range 时自动回退单流。无需部署，开箱即用。',
@@ -267,6 +278,7 @@ const SETTINGS = (() => {
       const nameBox = el('div', 'grow');
       const titleRow = el('div', 'row');
       titleRow.append(el('div', 'list-row-title', current === 'builtin' ? '内置分片引擎' : current === 'aria2' ? 'Aria2' : 'Gopeed'));
+      titleRow.append(el('span', 'badge badge-ok', '当前使用中'));
       if (current !== 'builtin') {
         const st = view.engine[current] || {};
         if (st.installed) titleRow.append(el('span', 'badge badge-ok', '已安装'));
@@ -312,13 +324,66 @@ const SETTINGS = (() => {
 
       card.append(el('div', 'divider'));
       card.append(sectionLabel('线程数'));
-      card.append(
-        segmented(
-          [4, 8, 16, 32, 64].map((n) => ({ label: n + ' 线程', value: String(n) })),
-          String(settings().threads || 8),
-          (v) => setSetting('threads', v)
-        )
-      );
+      // 对数滑块 + 数字输入：滑块全程细腻（每拖一格翻倍），输入框可精确填 1~2048
+      const MAX_THREADS = 2048;
+      let threadVal = Math.max(1, Math.min(MAX_THREADS, Number(settings().threads || 8)));
+      const logger = (n) => Math.log2(Math.max(1, n)); // 1..2048 -> 0..11
+      const pctOf = (n) => (logger(n) / logger(MAX_THREADS)) * 100;
+      const threadOf = (pct) => Math.round(Math.pow(2, (pct / 100) * logger(MAX_THREADS)));
+
+      const threadRow = el('div', 'thread-row');
+      threadRow.append(el('span', 'hint', '少'));
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = '100';
+      slider.step = '0.1';
+      slider.className = 'thread-slider';
+      const numInput = document.createElement('input');
+      numInput.type = 'number';
+      numInput.min = '1';
+      numInput.max = String(MAX_THREADS);
+      numInput.className = 'input thread-num';
+      numInput.value = String(threadVal);
+      threadRow.append(slider, el('span', 'hint', '多'), numInput, el('span', 'hint', '线程'));
+
+      const updateFill = (pct) => slider.style.setProperty('--fill', pct.toFixed(1) + '%');
+      const syncFromValue = (n) => {
+        threadVal = Math.max(1, Math.min(MAX_THREADS, Math.round(Number(n) || 1)));
+        numInput.value = String(threadVal);
+        const pct = pctOf(threadVal);
+        slider.value = String(pct);
+        updateFill(pct);
+        [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === threadVal));
+      };
+      const preset = el('div', 'chips');
+      [8, 16, 32, 64, 128, 256, 512, 1024, 2048].forEach((n) => {
+        const b = button(String(n), 'chip chip-outline', () => {
+          syncFromValue(n);
+          setSetting('threads', String(threadVal));
+        });
+        b.dataset.n = String(n);
+        preset.append(b);
+      });
+
+      slider.addEventListener('input', () => {
+        const n = threadOf(Number(slider.value));
+        numInput.value = String(n);
+        updateFill(Number(slider.value));
+        [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === n));
+      });
+      slider.addEventListener('change', () => {
+        threadVal = threadOf(Number(slider.value));
+        setSetting('threads', String(threadVal));
+      });
+      numInput.addEventListener('change', () => {
+        syncFromValue(numInput.value);
+        setSetting('threads', String(threadVal));
+      });
+      syncFromValue(threadVal);
+      card.append(threadRow);
+      card.append(preset);
+      card.append(el('div', 'hint', '滑块按对数刻度（每拖一格翻倍），最多 2048；也可在右侧数字框直接输入精确值。建议 8~64，超大值仅适合极大带宽。'));
       card.append(el('div', 'divider'));
       card.append(sectionLabel('保存目录'));
       const dirRow = el('div', 'row');

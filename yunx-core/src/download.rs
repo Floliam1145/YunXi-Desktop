@@ -169,7 +169,7 @@ where
     };
     tokio::fs::create_dir_all(dir).await.ok();
     let target = dir.join(file_name);
-    let threads = threads.clamp(1, 64) as u64;
+    let threads = threads.clamp(1, 2048) as u64;
     let chunk = total.div_ceil(threads);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
 

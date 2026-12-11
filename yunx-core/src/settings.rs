@@ -72,7 +72,7 @@ impl Settings {
             "engine" => self.engine = value.to_string(),
             "threads" => {
                 if let Ok(n) = value.parse::<u32>() {
-                    self.threads = n.clamp(1, 64);
+                    self.threads = n.clamp(1, 2048);
                 }
             }
             "save_dir" => self.save_dir = value.to_string(),
