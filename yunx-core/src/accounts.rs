@@ -166,6 +166,15 @@ impl AccountStore {
             if account.nickname.trim().is_empty() {
                 account.nickname = platform.clone();
             }
+            // 新增账号：id 若与同平台已有账号冲突，改用「平台#昵称」保证唯一，
+            // 否则活跃指针会指向错误的账号（同名 id 无法区分）。
+            let id_taken = inner
+                .accounts
+                .iter()
+                .any(|a| a.platform == platform && a.id == account.id);
+            if id_taken {
+                account.id = format!("{}#{}", platform, account.nickname.trim());
+            }
             inner.accounts.push(account.clone());
             matched_id = Some(account.id.clone());
         }
@@ -394,15 +403,17 @@ mod tests {
 
     /// 覆盖保存：同平台第二次保存替换第一条，字段/JSON 都是 camelCase，重新打开可读回。
     #[test]
-    fn set_overwrites_per_platform_and_persists() {
+    fn set_dedupes_by_nickname_and_persists() {
         let (store, dir) = temp_store();
         store.set(account("BAIDU", "旧昵称", "BDUSS=old"));
         store.set(account("BAIDU", "新昵称", "BDUSS=new"));
         store.set(account("UC", "UC用户", "__pus=1; __puus=2"));
 
+        // 多账号：不同昵称视为不同账号 → BAIDU 应有两条
         let baidu = store.list("BAIDU");
-        assert_eq!(baidu.len(), 1, "每平台只保留一条账号");
-        assert_eq!(baidu[0].nickname, "新昵称");
+        assert_eq!(baidu.len(), 2, "不同昵称应视为不同账号");
+        assert!(baidu.iter().any(|a| a.nickname == "新昵称" && a.cookie == "BDUSS=new"));
+        // 活跃账号是最后保存的
         assert_eq!(store.to_cookie("BAIDU"), "BDUSS=new");
         assert_eq!(store.list("UC").len(), 1, "其它平台不受影响");
 
@@ -487,10 +498,10 @@ mod tests {
             AccountStore::from_paths(dir.join("accounts.json"), dir.join("accounts_active.json"));
 
         let quark = store.list("QUARK");
-        assert_eq!(quark.len(), 1, "同平台多条只保留 updatedAt 最新的一条");
-        assert_eq!(quark[0].id, "QUARK#2");
-        assert_eq!(quark[0].nickname, "新号");
-        assert_eq!(store.to_cookie("QUARK"), "new");
+        assert_eq!(quark.len(), 2, "多账号：同平台不同昵称全部保留");
+        let active = store.to_cookie("QUARK");
+        assert_eq!(active, "new", "活跃指针指向 QUARK#2");
+        assert!(store.active("QUARK").map(|a| a.id == "QUARK#2").unwrap_or(false));
 
         assert_eq!(store.list("UC").len(), 1);
         assert_eq!(store.to_cookie("UC"), "uc-cookie");
