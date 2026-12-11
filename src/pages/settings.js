@@ -261,9 +261,15 @@ const SETTINGS = (() => {
           }
         )
       );
+      const ENGINE_DESC = {
+        builtin: '内置分片引擎：Range 多线程 + 写后校验，服务器不支持 Range 时自动回退单流，无需部署。',
+        aria2: 'Aria2：独立多线程引擎（JSON-RPC 控制），多连接 + 断点续传，适合大文件。',
+        gopeed: 'Gopeed：现代下载库（REST API 控制），支持多协议，可作备用引擎。',
+      };
       const current = String(settings().engine || 'builtin');
+      card.append(el('div', 'hint', ENGINE_DESC[current]));
       if (current === 'builtin') {
-        card.append(el('div', 'list-row-sub', '无需部署 · Range 多线程 + 写后校验'));
+        // 内置引擎无需部署，不显示额外状态行
       } else {
         const st = view.engine[current] || {};
         const busyKey = current + ':prepare';
@@ -334,7 +340,19 @@ const SETTINGS = (() => {
       });
       syncFromValue(threadVal);
       card.append(threadRow);
-      card.append(el('div', 'hint', '建议 8~64；超大值仅适合极大带宽。'));
+      const preset = el('div', 'chips');
+      [8, 16, 64, 256].forEach((n) => {
+        const b = button(String(n), 'chip chip-outline', () => {
+          syncFromValue(n);
+          setSetting('threads', String(threadVal));
+          [...preset.children].forEach((c) => c.classList.toggle('chip-primary', c === b));
+        });
+        b.dataset.n = String(n);
+        preset.append(b);
+      });
+      [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === threadVal));
+      card.append(preset);
+      card.append(el('div', 'hint', '滑块按对数刻度（每拖一格翻倍），也可直接输入精确值；建议 8~64，超大值仅适合极大带宽。'));
 
       card.append(el('div', 'divider'));
       // —— 保存目录 ——
@@ -365,6 +383,7 @@ const SETTINGS = (() => {
       });
       dirRow.append(dirInput, pickBtn);
       card.append(dirRow);
+      card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
 
       card.append(el('div', 'divider'));
       // —— 夸克免转存 ——
