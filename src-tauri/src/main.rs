@@ -416,8 +416,9 @@ fn account_set(
 fn account_remove(
     accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
     platform: String,
+    account_id: Option<String>,
 ) {
-    accounts.remove(&platform);
+    accounts.remove(&platform, account_id.as_deref());
 }
 
 /// 账号密码登录：光鸭（access_token）/ 蓝奏（cookie）/ 迅雷（密码，可能需要短信验证）。

@@ -132,10 +132,9 @@ impl AccountStore {
         candidates.first().map(|a| (*a).clone())
     }
 
-    /// 保存账号：按 platform 覆盖（每平台单账号），刷新 `updated_at`，并设为该平台活跃账号。
-    ///
-    /// `id` 为空时用平台名兜底（对齐 Kotlin 首次登录 id = 平台名）。
-    /// 平台名为空时忽略；写盘失败静默忽略（与 Kotlin `runCatching` 行为一致）。
+    /// 保存账号（多账号模型）：同一平台下**按昵称去重**——
+    /// 昵称相同视为同一账号，更新其凭证与 `updated_at`（保留原 id，不会重复）；
+    /// 昵称不同则新增为另一个账号。保存后自动设为该平台活跃账号。
     pub fn set(&self, account: Account) {
         let platform = normalize_platform(&account.platform);
         if platform.is_empty() {
@@ -146,28 +145,71 @@ impl AccountStore {
         if account.id.trim().is_empty() {
             account.id = platform.clone();
         }
-        // 对齐 Kotlin DriveAccountStore.set：每次保存都刷新 updatedAt
         account.updated_at = now_ms();
+        let nickname_key = account.nickname.trim().to_string();
 
         let mut inner = self.lock();
-        inner.accounts.retain(|a| a.platform != platform);
-        let id = account.id.clone();
-        inner.accounts.push(account);
-        // 单账号模型下保存即选中，保证 to_cookie 立即读到新凭证
-        inner.active.insert(platform, id);
+        // 同平台 + 同昵称 → 视为同一账号：更新凭证、保留 id
+        let mut matched_id: Option<String> = None;
+        for existing in inner.accounts.iter_mut() {
+            if existing.platform == platform && existing.nickname.trim() == nickname_key {
+                account.id = existing.id.clone();
+                existing.cookie = account.cookie.clone();
+                existing.access_token = account.access_token.clone();
+                existing.updated_at = account.updated_at;
+                matched_id = Some(existing.id.clone());
+                break;
+            }
+        }
+        if matched_id.is_none() {
+            // 昵称为空时兜底用平台名（防止空键导致每条都新增）
+            if account.nickname.trim().is_empty() {
+                account.nickname = platform.clone();
+            }
+            inner.accounts.push(account.clone());
+            matched_id = Some(account.id.clone());
+        }
+        if let Some(id) = matched_id {
+            inner.active.insert(platform, id);
+        }
         persist_accounts(&self.accounts_path, &inner.accounts);
         persist_active(&self.active_path, &inner.active);
     }
 
-    /// 删除某平台账号（并清掉它的活跃指针）。
-    pub fn remove(&self, platform: &str) {
+    /// 删除某平台账号：`account_id` 为空时删除该平台全部账号；
+    /// 否则只删指定 id（若删的是活跃账号，活跃指针回退到同平台其它账号）。
+    pub fn remove(&self, platform: &str, account_id: Option<&str>) {
         let key = normalize_platform(platform);
         if key.is_empty() {
             return;
         }
         let mut inner = self.lock();
-        inner.accounts.retain(|a| a.platform != key);
-        inner.active.remove(&key);
+        match account_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => {
+                inner.accounts.retain(|a| !(a.platform == key && a.id == id));
+                if inner.active.get(&key).map(|s| s == id).unwrap_or(false) {
+                    // 活跃指针失效：回退到同平台最新一条
+                    let fallback = inner
+                        .accounts
+                        .iter()
+                        .filter(|a| a.platform == key)
+                        .max_by_key(|a| a.updated_at)
+                        .map(|a| a.id.clone());
+                    match fallback {
+                        Some(fid) => {
+                            inner.active.insert(key, fid);
+                        }
+                        None => {
+                            inner.active.remove(&key);
+                        }
+                    }
+                }
+            }
+            None => {
+                inner.accounts.retain(|a| a.platform != key);
+                inner.active.remove(&key);
+            }
+        }
         persist_accounts(&self.accounts_path, &inner.accounts);
         persist_active(&self.active_path, &inner.active);
     }
@@ -236,22 +278,23 @@ fn load(accounts_path: &Path, active_path: &Path) -> (Vec<Account>, BTreeMap<Str
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
 
-    // 迁移/防御：Kotlin 版可能存了同平台多条（QUARK、QUARK#2），这里只留最新一条
-    let mut latest: BTreeMap<String, Account> = BTreeMap::new();
+    // 多账号：全量保留；同平台同昵称视为同一账号，只留最新一条（去重）
+    let mut dedup: BTreeMap<(String, String), Account> = BTreeMap::new();
     for mut account in raw {
         let platform = normalize_platform(&account.platform);
         if platform.is_empty() || account.id.trim().is_empty() {
             continue; // 坏记录直接跳过（对齐 Kotlin load：id 为空则丢弃）
         }
         account.platform = platform.clone();
-        match latest.get(&platform) {
+        let key = (platform.clone(), account.nickname.trim().to_string());
+        match dedup.get(&key) {
             Some(existing) if existing.updated_at > account.updated_at => {}
             _ => {
-                latest.insert(platform, account);
+                dedup.insert(key, account);
             }
         }
     }
-    let accounts: Vec<Account> = latest.into_values().collect();
+    let accounts: Vec<Account> = dedup.into_values().collect();
 
     // 活跃表：键统一大写；值只保留仍然存在的账号 id（陈旧指针交给 active() 兜底前先清掉）
     let mut active: BTreeMap<String, String> = BTreeMap::new();
@@ -416,7 +459,7 @@ mod tests {
         assert_eq!(active_json["QUARK"], "QUARK");
 
         // 删除平台账号 → 列表/活跃/Cookie 全空
-        store.remove("QUARK");
+        store.remove("QUARK", None);
         assert!(store.list("QUARK").is_empty());
         assert!(store.active("QUARK").is_none());
         assert_eq!(store.to_cookie("QUARK"), "");

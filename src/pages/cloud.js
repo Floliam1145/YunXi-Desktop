@@ -685,6 +685,89 @@ const ACCOUNTS = (() => {
     render();
   }
 
+  /** 多账号管理：列出该平台所有账号，可切换活跃账号 / 删除单个账号 */
+  async function openAccountsDialog(platform) {
+    view.menuOpen = null;
+    render();
+    let accounts = [];
+    try {
+      accounts = await invoke('accounts_list', { platform: platform.id });
+    } catch (_) {
+      accounts = [];
+    }
+    let activeId = '';
+    try {
+      const act = await invoke('account_active', { platform: platform.id });
+      activeId = (act && act.id) || '';
+    } catch (_) {}
+    return new Promise((resolve) => {
+      const overlay = el('div', 'dialog-overlay');
+      const box = el('div', 'dialog');
+      box.append(el('div', 'dialog-title', (platform.label || platform.id) + ' 账号管理'));
+      const body = el('div', 'dialog-body stack');
+      if (!accounts.length) {
+        body.append(el('div', 'empty-title', '还没有保存的账号'));
+      }
+      accounts.forEach((acc) => {
+        const row = el('div', 'list-row');
+        const main = el('div', 'list-row-main');
+        const titleRow = el('div', 'row');
+        titleRow.append(el('div', 'list-row-title', acc.nickname || acc.id || '账号'));
+        if (acc.id === activeId) titleRow.append(el('span', 'badge badge-ok', '当前'));
+        main.append(titleRow);
+        main.append(el('div', 'list-row-sub', '更新于 ' + new Date(Number(acc.updated_at) || Date.now()).toLocaleString()));
+        row.append(main);
+        const actions = el('div', 'row');
+        if (acc.id !== activeId) {
+          actions.append(button('设为当前', 'btn btn-sm btn-outline', async () => {
+            try {
+              await invoke('account_set', { platform: platform.id, accountId: acc.id });
+              toast('已切换账号', 'success');
+              closeDialog(true);
+            } catch (e) {
+              toast('切换失败：' + errText(e), 'error');
+            }
+          }));
+        }
+        actions.append(button('删除', 'btn btn-sm btn-ghost', async () => {
+          const ok = await ui.dialog({
+            title: '删除账号',
+            body: '确定删除「' + (acc.nickname || acc.id) + '」？',
+            confirmText: '删除',
+          });
+          if (!ok) return;
+          try {
+            await invoke('account_remove', { platform: platform.id, accountId: acc.id });
+            toast('账号已删除', 'success');
+            closeDialog(true);
+          } catch (e) {
+            toast('删除失败：' + errText(e), 'error');
+          }
+        }));
+        row.append(actions);
+        body.append(row);
+      });
+      box.append(body);
+      const actions = el('div', 'dialog-actions');
+      const closeDialog = (value) => {
+        overlay.classList.add('dialog-leaving');
+        window.setTimeout(() => {
+          overlay.remove();
+          resolve(value);
+        }, 180);
+      };
+      actions.append(button('关闭', 'btn btn-ghost', () => closeDialog(false)));
+      box.append(actions);
+      overlay.append(box);
+      document.body.append(overlay);
+    });
+  }
+
+  async function startAccountManager(platform) {
+    const changed = await openAccountsDialog(platform);
+    if (changed) await loadPlatforms();
+  }
+
   async function removeAccount(platformId) {
     const ok = await ui.dialog({
       title: '删除账号',
@@ -795,6 +878,12 @@ const ACCOUNTS = (() => {
             view.menuOpen = null;
             startManualCookie(platform);
           }));
+          if (platform.logged_in) {
+            menu.append(button('账号管理', 'dropdown-item', () => {
+              view.menuOpen = null;
+              startAccountManager(platform);
+            }));
+          }
           if (platform.logged_in) {
             menu.append(button('删除账号', 'dropdown-item danger', () => {
               view.menuOpen = null;
