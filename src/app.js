@@ -1203,7 +1203,7 @@ function buildVideoView() {
 
   const streams = Array.isArray(info.streams) ? info.streams : [];
   if (streams.length) {
-    const list = el('div', 'list');
+    const list = el('div', 'list list-enter');
     streams.forEach((stream) => {
       const row = el('div', 'list-row file-row');
       const iconBox = el('div', 'file-icon');
@@ -1343,7 +1343,7 @@ function buildBrowseView() {
       )
     );
   } else {
-    const list = el('div', 'list');
+    const list = el('div', 'list list-enter');
     list.id = 'rs-list';
     resolveState.files.forEach((file, index) => list.append(buildFileRow(file, index)));
     frag.append(list);

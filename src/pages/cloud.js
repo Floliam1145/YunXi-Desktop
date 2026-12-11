@@ -63,6 +63,8 @@ const ACCOUNTS = (() => {
     error: '',
     menuOpen: null, // 展开「…」菜单的平台 id
     videoMenuOpen: null, // 视频平台「…」菜单
+    listAnim: true, // 平台列表下次渲染是否播入场动画（仅数据加载/刷新时）
+    fileAnim: true, // 文件列表下次渲染是否播入场动画（仅目录切换/加载完成时）
     videoAccounts: undefined, // 视频平台登录态（undefined=未加载）
     menuX: 0,
     menuY: 0,
@@ -138,6 +140,7 @@ const ACCOUNTS = (() => {
 
   /* ---------------- 数据 ---------------- */
   async function loadVideoAccounts() {
+    view.listAnim = true;
     try {
       const rows = await invoke('video_accounts');
       const map = {};
@@ -152,6 +155,7 @@ const ACCOUNTS = (() => {
   }
 
   async function loadPlatforms() {
+    view.listAnim = true;
     view.loading = true;
     render();
     try {
@@ -169,6 +173,7 @@ const ACCOUNTS = (() => {
   async function loadDir(dirToken) {
     if (!view.selected) return;
     view.dirLoading = true;
+    view.fileAnim = true;
     view.error = '';
     render();
     try {
@@ -211,6 +216,7 @@ const ACCOUNTS = (() => {
     view.search = '';
     view.mode = 'list';
     view.navAnim = 'back';
+    view.listAnim = true;
     view.selected = null;
     view.stack = [];
     view.files = [];
@@ -881,6 +887,7 @@ const ACCOUNTS = (() => {
     }
 
     const list = el('div', 'list');
+    if (view.listAnim) list.classList.add('list-enter');
     view.platforms.forEach((platform) => {
       const card = el('div', 'list-row clickable');
       const meta = PLATFORM_META[platform.id] || { color: '#6750A4', text: '盘' };
@@ -974,7 +981,8 @@ const ACCOUNTS = (() => {
     // —— 视频平台分区 ——
     host.append(el('div', 'section-title', '视频平台'));
     const vlist = el('div', 'list');
-    (view.videoAccounts === undefined ? [] : Object.keys(view.videoAccounts)).length; // 保持引用
+    if (view.listAnim) vlist.classList.add('list-enter');
+    view.listAnim = false; // 入场动画只播一次（菜单开合/搜索等重渲染不再播）
     VIDEO_PLATFORMS.forEach((vp) => {
       const acc = (view.videoAccounts || {})[vp.id];
       const card = el('div', 'list-row clickable');
@@ -1145,6 +1153,7 @@ const ACCOUNTS = (() => {
         host.append(emptyState('没有匹配的文件', '试试换个关键词，或清空搜索'));
       } else {
         const list = el('div', 'list');
+        if (view.fileAnim) list.classList.add('list-enter');
         files.forEach((file) => list.append(buildFileRow(file)));
         host.append(list);
       }
