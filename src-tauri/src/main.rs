@@ -504,7 +504,8 @@ fn close_login_webview(app: &tauri::AppHandle) {
             }
         }
     }
-    LOGIN_ENLARGED.store(false, std::sync::atomic::Ordering::SeqCst);
+    // 置 true：阻止关闭过程中迟到的 on_page_load 事件再次放大窗口
+    LOGIN_ENLARGED.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// 网页登录：在**主窗口内**内嵌一个浏览器视图加载登录页（不是弹窗），
@@ -541,6 +542,8 @@ async fn login_start(
     window
         .add_child(bar, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(width, BAR_H))
         .map_err(|e| e.to_string())?;
+    // 顶栏先出现，稍作延迟再加载登录页（层次感：操作条 → 网页内容）
+    std::thread::sleep(std::time::Duration::from_millis(160));
 
     // 下方登录网页
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
@@ -576,13 +579,15 @@ async fn login_start(
                             let _ = bar.set_size(tauri::LogicalSize::new(LOGIN_W, 44.0));
                         }
                         std::thread::sleep(std::time::Duration::from_millis(80));
-                        // ② 窗口外框平滑展开（ease-out，约 320ms）
+                        // ② 展开动画带背景暗化过渡（动画期间窗口底色变深，结束后恢复）
+                        let _ = win.set_background_color(Some(tauri::window::Color(18, 16, 24, 255)));
                         animate_window_size(
-                            win,
+                            win.clone(),
                             current,
                             tauri::LogicalSize::new(LOGIN_W, LOGIN_H),
                             320,
                         );
+                        let _ = win.set_background_color(None);
                     }
                 });
             }
