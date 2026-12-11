@@ -72,6 +72,84 @@ pub async fn list(url: &str, cookie: &str, pdir_fid: &str) -> Result<Vec<PanFile
                 dir: false,
             }])
         }
+        PanKind::GuangYa => {
+            let share = crate::pan_guangya::parse_share_url(url)?;
+            let files = crate::pan_guangya::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
+        PanKind::Baidu => {
+            let share = crate::pan_baidu::parse_share_url(url)?;
+            let files = crate::pan_baidu::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
+        PanKind::Pan123 => {
+            let share = crate::pan_123::parse_share_url(url)?;
+            let files = crate::pan_123::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
+        PanKind::Pan115 => {
+            let share = crate::pan_115::parse_share_url(url)?;
+            let files = crate::pan_115::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
+        PanKind::Xunlei => {
+            let share = crate::pan_xunlei::parse_share_url(url)?;
+            let files = crate::pan_xunlei::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
+        PanKind::C139 => {
+            let share = crate::pan_c139::parse_share_url(url)?;
+            let files = crate::pan_c139::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
         other => bail!(
             "{} 网盘的列表能力尚未接入分发（模块 {}）",
             other.name(),
@@ -143,6 +221,108 @@ pub async fn share_link(url: &str, cookie: &str, pdir_fid: &str, index: usize) -
                 },
                 f.url,
             ))
+        }
+        PanKind::GuangYa => {
+            let share = crate::pan_guangya::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_guangya::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_guangya::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
+        PanKind::Baidu => {
+            let share = crate::pan_baidu::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_baidu::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_baidu::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
+        PanKind::Pan123 => {
+            let share = crate::pan_123::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_123::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_123::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
+        PanKind::Pan115 => {
+            let share = crate::pan_115::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_115::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_115::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
+        PanKind::Xunlei => {
+            let share = crate::pan_xunlei::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_xunlei::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_xunlei::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
+        PanKind::C139 => {
+            let share = crate::pan_c139::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_c139::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_c139::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
         }
         other => bail!("{} 网盘的取链能力尚未接入分发", other.name()),
     }

@@ -13,7 +13,7 @@ function fmtSize(n) {
 function setStatus(t) { $('status').textContent = t || ''; }
 function setErr(t) { $('err').textContent = t || ''; }
 
-// 目录导航状态：curPdir 当前目录 fid，dirStack 面包屑（名字栈）
+// 目录导航状态
 let curPdir = '0';
 const dirStack = [];
 
@@ -61,7 +61,7 @@ async function loadDir(pdir, name) {
   $('go').disabled = true;
   setStatus('获取文件列表…');
   try {
-    const files = await invoke('quark_list', {
+    const files = await invoke('pan_list', {
       shareUrl: currentLink(),
       cookie: currentCookie(),
       pdirFid: pdir,
@@ -69,7 +69,7 @@ async function loadDir(pdir, name) {
     curPdir = pdir;
     if (name) dirStack.push({ name, fid: pdir });
     renderBreadcrumb();
-    renderQuark(files);
+    renderFiles(files);
     setStatus('');
   } catch (e) {
     setErr(String(e));
@@ -83,45 +83,21 @@ async function parse() {
   setErr('');
   const link = currentLink();
   if (!link) { setErr('请先粘贴链接'); return; }
-  $('list').innerHTML = '';
   dirStack.length = 0;
   curPdir = '0';
   renderBreadcrumb();
   $('go').disabled = true;
   try {
-    if (link.includes('github.com')) {
-      setStatus('解析 GitHub…');
-      const f = await invoke('github_parse', { url: link });
-      renderGithub(f);
-      setStatus('');
-      return;
-    }
+    // 识别网盘后统一走 pan_list（GitHub 也由后端统一处理）
+    const kind = await invoke('pan_kind', { shareUrl: link });
+    if (kind) setStatus(kind + '：获取文件列表…');
     await loadDir('0', '');
   } finally {
     $('go').disabled = false;
   }
 }
 
-function renderGithub(f) {
-  const box = document.createElement('div');
-  box.className = 'file';
-  box.dataset.file = f.file_name;
-  box.innerHTML = '<div><div class="name">' + f.file_name + '</div>' +
-    '<div class="meta">GitHub 直链</div></div>';
-  const btn = document.createElement('button');
-  btn.textContent = '下载';
-  btn.onclick = async () => {
-    btn.disabled = true; btn.textContent = '下载中…';
-    try {
-      const path = await invoke('download', { url: f.url, fileName: f.file_name, headers: [] });
-      btn.textContent = '已完成'; setStatus('保存到 ' + path);
-    } catch (e) { btn.disabled = false; btn.textContent = '下载'; setErr(String(e)); }
-  };
-  box.appendChild(btn);
-  $('list').appendChild(box);
-}
-
-function renderQuark(files) {
+function renderFiles(files) {
   if (!files.length) { setErr('这个目录是空的'); return; }
   files.forEach((f, idx) => {
     const box = document.createElement('div');
@@ -138,15 +114,16 @@ function renderQuark(files) {
       const btn = document.createElement('button');
       btn.textContent = '下载';
       btn.onclick = async () => {
-        btn.disabled = true; btn.textContent = '转存中…';
+        btn.disabled = true; btn.textContent = '准备中…';
         try {
-          const path = await invoke('quark_transfer', {
+          const path = await invoke('pan_download', {
             shareUrl: currentLink(),
             cookie: currentCookie(),
             pdirFid: curPdir,
             fileIndex: idx,
             saveDir: '',
             useAria2: ($('engine').value === 'aria2'),
+            threads: Number($('threads').value) || 8,
           });
           btn.textContent = '已完成';
           setStatus('保存到 ' + path);
@@ -169,7 +146,23 @@ $('up').onclick = () => {
   loadDir(pdir, null);
 };
 
-// 启动自检：前端加载后 ping 一次后端，证明 JS → invoke → Rust 链路可用
+$('check-update').onclick = async () => {
+  setStatus('检查更新…');
+  try {
+    const r = await invoke('check_update');
+    if (r.has_update) {
+      setStatus('发现新版本 ' + r.tag + '（当前 ' + r.current + '）');
+      if (r.html_url) window.open(r.html_url);
+    } else {
+      setStatus('已是最新版本 ' + r.current);
+    }
+  } catch (e) {
+    setStatus('');
+    setErr('检查更新失败: ' + String(e));
+  }
+};
+
+// 启动自检：前端加载后 ping 一次后端
 (async () => {
   if (!invoke) {
     setErr('未检测到 Tauri 运行时（请用桌面版打开）');
