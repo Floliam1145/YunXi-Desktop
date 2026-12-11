@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
+use tauri::{Emitter, Manager};
 
 #[derive(Serialize)]
 struct QuarkFile {
@@ -10,7 +11,7 @@ struct QuarkFile {
     dir: bool,
 }
 
-/// 解析夸克分享链接，返回文件列表（第一版闭环：只读列表，不含转存）。
+/// 解析夸克分享链接，返回文件列表。
 #[tauri::command]
 async fn quark_list(share_url: String, cookie: String) -> Result<Vec<QuarkFile>, String> {
     let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
@@ -40,13 +41,99 @@ fn github_parse(url: String) -> Result<GhFile, String> {
     Ok(GhFile { url: f.url, file_name: f.file_name })
 }
 
-/// 内置下载：返回保存路径；进度通过日志输出，事件流是下一步。
+fn emit_progress(app: &tauri::AppHandle, file_name: &str, downloaded: u64, total: Option<u64>) {
+    let _ = app.emit(
+        "download-progress",
+        serde_json::json!({
+            "file_name": file_name,
+            "downloaded": downloaded,
+            "total": total,
+        }),
+    );
+}
+
+/// 内置下载（GitHub 直链等）：返回保存路径；进度通过 download-progress 事件推送。
 #[tauri::command]
-async fn download(url: String, file_name: String, headers: Vec<(String, String)>) -> Result<String, String> {
+async fn download(
+    app: tauri::AppHandle,
+    url: String,
+    file_name: String,
+    headers: Vec<(String, String)>,
+) -> Result<String, String> {
     let dir = std::env::temp_dir().join("yunx-rs");
-    let path = yunx_core::download::fetch_to_file(&url, &file_name, &dir, &headers, |_p| {})
+    let path = yunx_core::download::fetch_to_file(&url, &file_name, &dir, &headers, |p| {
+        emit_progress(&app, &file_name, p.downloaded, p.total);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// 夸克转存下载全链路：列表 → 唯一子目录 → 转存 → 轮询 → 取链 → 下载 → 清理。
+///
+/// `save_dir` 传空串时落到系统临时目录下的 yunx-rs。
+#[tauri::command]
+async fn quark_transfer(
+    app: tauri::AppHandle,
+    share_url: String,
+    cookie: String,
+    file_index: usize,
+    save_dir: String,
+) -> Result<String, String> {
+    let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
+    let (token, files) = yunx_core::quark::list_share_with_token(&share, &cookie, "0")
         .await
         .map_err(|e| e.to_string())?;
+    let file = files.get(file_index).ok_or("文件序号越界")?.clone();
+    if file.dir {
+        return Err("这是目录，暂不支持整目录转存".into());
+    }
+
+    let base = yunx_core::quark::ensure_temp_dir(&cookie, "YunX临时转存")
+        .await
+        .map_err(|e| e.to_string())?;
+    // 唯一子目录：绕开夸克 save 的 to_pdir_fid 去重键（否则二次转存同一文件返回旧 fid → 404）
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let sub = yunx_core::quark::create_sub_dir(&cookie, &base, &format!("tr_{nanos}"))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let task = yunx_core::quark::save_share(&share, &token, &file, "0", &sub, &cookie)
+        .await
+        .map_err(|e| e.to_string())?;
+    let saved = yunx_core::quark::wait_save_task(&task, &cookie)
+        .await
+        .map_err(|e| e.to_string())?;
+    let saved_fid = match saved {
+        Some(fid) => fid,
+        None => yunx_core::quark::find_file_in_dir(&cookie, &sub, &file.file_name)
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|f| f.fid)
+            .ok_or_else(|| format!("转存后在临时目录里没找到 {}", file.file_name))?,
+    };
+    let url = yunx_core::quark::personal_download_link(&saved_fid, &cookie)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let dir = if save_dir.trim().is_empty() {
+        std::env::temp_dir().join("yunx-rs")
+    } else {
+        std::path::PathBuf::from(save_dir.trim())
+    };
+    let path = yunx_core::download::fetch_to_file(&url, &file.file_name, &dir, &[], |p| {
+        emit_progress(&app, &file.file_name, p.downloaded, p.total);
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    // 下载完成后清理临时子目录（不阻断；保证下载期间 fid 存活）
+    if let Err(e) = yunx_core::quark::delete_file(&sub, &cookie).await {
+        eprintln!("清理临时子目录失败（不阻断）：{e}");
+    }
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -58,13 +145,51 @@ fn ping() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/// 自测试报告通道：前端自检脚本把渲染结果回传给后端日志。
+#[tauri::command]
+fn selftest_report(list: String, err: String) {
+    eprintln!("[selftest] list={list}");
+    eprintln!("[selftest] err={err}");
+}
+
 fn main() {
     tauri::Builder::default()
-        .setup(|_app| {
+        .setup(|app| {
             eprintln!("[tauri] setup complete, window created");
+            // 自测试模式：YUNX_SELFTEST=1 时自动驱动前端走一遍「填链接 → 点解析 → 读渲染结果」，
+            // 结果通过 selftest_report 打回日志，用于无 GUI 操作环境下的联调验证。
+            if std::env::var("YUNX_SELFTEST").is_ok() {
+                let handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    if let Some(win) = handle.get_webview_window("main") {
+                        let _ = win.eval(
+                            r#"(async () => {
+  try {
+    document.getElementById('link').value = 'https://pan.quark.cn/s/f8ef6c3ea784';
+    document.getElementById('go').click();
+    await new Promise(r => setTimeout(r, 6000));
+    const list = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
+    const err = (document.getElementById('err').textContent || '').trim();
+    await window.__TAURI__.core.invoke('selftest_report', { list: list.slice(0, 500), err: err.slice(0, 300) });
+  } catch (e) {
+    try { await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'selftest js error: ' + e }); } catch (_) {}
+  }
+})();"#,
+                        );
+                    }
+                });
+            }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![quark_list, github_parse, download, ping])
+        .invoke_handler(tauri::generate_handler![
+            quark_list,
+            quark_transfer,
+            github_parse,
+            download,
+            ping,
+            selftest_report
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

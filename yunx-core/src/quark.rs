@@ -11,6 +11,7 @@ const DOWNLOAD_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/file/download
 const FILE_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/file?pr=ucpro&fr=pc";
 const SAVE_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/share/sharepage/save?pr=ucpro&fr=pc";
 const TASK_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/task?pr=ucpro&fr=pc";
+const DELETE_URL: &str = "https://drive-pc.quark.cn/1/clouddrive/file/delete?pr=ucpro&fr=pc&uc_param_str=";
 const API_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.23.2 Chrome/112.0.5615.165 Electron/24.1.3.8 Safari/537.36 Channel/pckk_other_ch";
 
 #[derive(Debug, Clone)]
@@ -283,11 +284,72 @@ pub async fn save_share(
     Ok(task_id)
 }
 
-/// 轮询转存任务直到完成。
+/// 在个人盘指定父目录下建一个子目录（名字应唯一，如 tr_<时间戳>）。
+pub async fn create_sub_dir(cookie: &str, parent_fid: &str, name: &str) -> Result<String> {
+    let body = json!({
+        "pdir_fid": parent_fid,
+        "file_name": name,
+        "dir_path": "",
+        "dir": true,
+    });
+    let mut req = client()?.post(FILE_URL).json(&body);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    let code = v.get("code").and_then(|x| x.as_i64()).unwrap_or(-1);
+    let fid = v
+        .get("data")
+        .and_then(|d| d.get("fid"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if fid.is_empty() {
+        let msg = v.get("message").and_then(|x| x.as_str()).unwrap_or("");
+        bail!("创建临时子目录失败（code={code} {msg}）");
+    }
+    Ok(fid.to_string())
+}
+
+/// 删除文件/目录（异步任务，无需轮询；对齐 Kotlin 版 deleteFile 抓包）。
+pub async fn delete_file(fid: &str, cookie: &str) -> Result<()> {
+    let body = json!({
+        "action_type": 2,
+        "filelist": [fid],
+        "exclude_fids": [],
+    });
+    let mut req = client()?.post(DELETE_URL).json(&body);
+    for (k, v) in headers(cookie) { req = req.header(k, v); }
+    let v: serde_json::Value = req.send().await?.json().await?;
+    check_ok(&v)?;
+    let task_id = v
+        .get("data")
+        .and_then(|d| d.get("task_id"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if task_id.is_empty() {
+        bail!("删除没有返回 task_id");
+    }
+    Ok(())
+}
+
+/// 在个人盘某目录里找同名文件（带重试：转存完成后列表有秒级延迟）。
+/// 回退路径用：`data.save_as.save_as_top_fids` 没给新 fid 时兜底。
+pub async fn find_file_in_dir(cookie: &str, dir_fid: &str, name: &str) -> Result<Option<ShareFile>> {
+    for _ in 0..6 {
+        let files = list_my_files(cookie, dir_fid).await?;
+        if let Some(f) = files.into_iter().find(|f| f.file_name == name) {
+            return Ok(Some(f));
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    Ok(None)
+}
+
+/// 轮询转存任务直到完成，返回**转存后的新 fid**（download 必须用它）。
 ///
+/// 完成判断对齐 Kotlin 生产版：`finished_at > 0 || status == 2 || task_status == 2`；
+/// 新 fid 在 `data.save_as.save_as_top_fids[0]`，接口没给时为 None（调用方可回退列表查找）。
 /// 大文件（10 GB+）的服务端拷贝可能持续数分钟：指数退避 1s→5s，
 /// 总预算 5 分钟；单次网络错误（被限流掐断）不中断，拉长间隔继续等。
-pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
+pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<Option<String>> {
     let url = format!("{TASK_URL}&task_id={task_id}&retry_index=0");
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
     let mut delay_ms: u64 = 1000;
@@ -316,9 +378,20 @@ pub async fn wait_save_task(task_id: &str, cookie: &str) -> Result<()> {
         };
         let data = v.get("data");
         let status = data.and_then(|d| d.get("status")).and_then(|x| x.as_i64()).unwrap_or(0);
+        let task_status = data.and_then(|d| d.get("task_status")).and_then(|x| x.as_i64());
         let finished_at = data.and_then(|d| d.get("finished_at")).and_then(|x| x.as_i64()).unwrap_or(0);
-        if status == 2 || finished_at > 0 {
-            return Ok(());
+        let finished = finished_at > 0 || status == 2 || task_status == Some(2);
+        if finished {
+            // 转存后的新 fid：download 必须用它（分享 fid 转存后已变更）
+            let saved_fid = data
+                .and_then(|d| d.get("save_as"))
+                .and_then(|s| s.get("save_as_top_fids"))
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            return Ok(saved_fid);
         }
         // 失败态直接报错，不再空等 5 分钟（3/-1 是常见失败语义，真实验证时按 raw 校正）
         if status == 3 || status == -1 {

@@ -66,18 +66,38 @@ async fn main() -> Result<()> {
             let file = files.get(idx).ok_or_else(|| anyhow::anyhow!("index out of range"))?;
             println!("file={} size={}", file.file_name, file.size);
             println!("1/4 建立临时目录…");
-            let temp = quark::ensure_temp_dir(cookie, "YunX临时转存").await?;
-            println!("    dir_fid={temp}");
+            let base = quark::ensure_temp_dir(cookie, "YunX临时转存").await?;
+            // 唯一子目录：夸克 save 以 to_pdir_fid 为去重键，固定目录二次转存同一文件
+            // 会返回旧（甚至已删除）的 fid → download 404 code:21001（Kotlin 版同款修复）
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let sub_name = format!("tr_{nanos}");
+            let sub = quark::create_sub_dir(cookie, &base, &sub_name).await?;
+            println!("    base={base} sub={sub}");
             println!("2/4 转存…");
-            let task = quark::save_share(&share, &token, file, &dir, &temp, cookie).await?;
+            let task = quark::save_share(&share, &token, file, &dir, &sub, cookie).await?;
             println!("    task={task}");
             println!("3/4 等待完成…");
-            quark::wait_save_task(&task, cookie).await?;
+            let saved_fid = quark::wait_save_task(&task, cookie).await?;
             println!("4/4 个人盘取链…");
-            // 任务完成后列表可能有秒级延迟：重试几次再判定
-            let saved = find_saved(cookie, &temp, &file.file_name).await?;
-            let url = quark::personal_download_link(&saved.fid, cookie).await?;
-            println!("saved_fid={} url_len={} url_head={}", saved.fid, url.len(), &url[..url.len().min(90)]);
+            // save_as 直接给了转存后的新 fid 就用它；接口没给才回退列表查找
+            let saved_fid = match saved_fid {
+                Some(fid) => {
+                    println!("    save_as fid={fid}");
+                    fid
+                }
+                None => {
+                    println!("    (响应无 save_as，回退列表查找)");
+                    quark::find_file_in_dir(cookie, &sub, &file.file_name)
+                        .await?
+                        .map(|f| f.fid)
+                        .ok_or_else(|| anyhow::anyhow!("转存后在临时目录里没找到 {}", file.file_name))?
+                }
+            };
+            let url = quark::personal_download_link(&saved_fid, cookie).await?;
+            println!("saved_fid={} url_len={} url_head={}", saved_fid, url.len(), &url[..url.len().min(90)]);
             if let Some(save_dir) = save_dir {
                 println!("5/5 下载到 {save_dir}…");
                 let path = download::fetch_to_file(&url, &file.file_name, std::path::Path::new(&save_dir), &[], |p| {
@@ -89,6 +109,12 @@ async fn main() -> Result<()> {
                 })
                 .await?;
                 println!("saved={}", path.display());
+                // 下载完成后清理临时子目录（Kotlin 版行为：保证下载期间 fid 存活）
+                if let Err(e) = quark::delete_file(&sub, cookie).await {
+                    eprintln!("清理临时子目录失败（不阻断）：{e}");
+                } else {
+                    println!("已清理临时子目录 {sub_name}");
+                }
             }
         }
         Some("lsmine") => {
@@ -111,24 +137,4 @@ async fn main() -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// 转存任务完成后，个人盘列表可能有秒级延迟：找不到就重试（最多 6 次 / 约 6 秒）。
-async fn find_saved(cookie: &str, dir_fid: &str, name: &str) -> anyhow::Result<quark::ShareFile> {
-    let mut last_err: Option<anyhow::Error> = None;
-    for _ in 0..6 {
-        match quark::list_my_files(cookie, dir_fid).await {
-            Ok(files) => {
-                if let Some(f) = files.into_iter().find(|f| f.file_name == name) {
-                    return Ok(f);
-                }
-            }
-            Err(e) => last_err = Some(e),
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-    if let Some(e) = last_err {
-        return Err(anyhow::anyhow!("查找转存结果失败（{e}）"));
-    }
-    anyhow::bail!("转存后在临时目录里没找到 {name}")
 }

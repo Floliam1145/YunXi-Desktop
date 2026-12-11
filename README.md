@@ -79,12 +79,29 @@ src/          静态前端（无构建步骤）
 - **前端联调打通**：Tauri v2 默认不注入 `window.__TAURI__`，此前前端根本拿不到 `invoke`
   （配 `app.withGlobalTauri: true` 才暴露）。另加 `ping` command 自检：前端加载即 invoke 一次，
   后端日志 `[tauri] ping invoked from frontend` 即证明「JS → invoke → Rust」整条链路通。
+- **前端闭环**：quark 文件行加「下载」按钮 → `quark_transfer` command（唯一子目录→转存→轮询→
+  取链→下载→清理）；下载进度通过 `download-progress` 事件推送到前端进度条。
+- **自测试模式**：`YUNX_SELFTEST=1` 启动时后端自动 eval 前端脚本（填链接→点解析→回读渲染结果），
+  已验证游客态真实列表渲染：`[selftest] list=炽小阳音轨分离站离线版 目录`。
+- **转存链对齐 Kotlin 生产版**：轮询完成判断补 `task_status == 2`；新 fid 优先取
+  `data.save_as.save_as_top_fids[0]`（download 必须用它），拿不到才回退列表查找；
+  每次转存落到唯一子目录 `tr_<纳秒>`（绕开 `to_pdir_fid` 去重键，避免二次转存返回旧 fid → 404 code:21001）；
+  下载完成后删除临时子目录（Kotlin 同款行为）。
 
 ### 下一个断点（真实验证，需要登录 Cookie）
 
 `yunx transfer <share> <cookie> 0 <idx> E:\build\_tmp\dl` 一条命令跑全链路。
 轮询的 status 语义（2=成功，3/-1=失败）是按常见约定写的，若与真实响应不符，
 开 `YUNX_DEBUG=1` 看 `task raw=` 校正。取链后 fetch 走 CDN，不需要夸克 Cookie。
+
+### 游客态链路验证（2026-12-11，无 Cookie）
+
+用原会话的真实分享 `pan.quark.cn/s/f8ef6c3ea784`（17.3 GB zip）验证：
+
+- `yunx quark <link>`：游客列根目录/子目录 ✅（真数据：`Chixiaoyang-Offline-2.1.0-win64.zip` 17,345,772,473 bytes）
+- `yunx link ...`：修复「stoken 配对」（link 命令漏改，另取 stoken 致 41020）后 →
+  **31001 `require login [pc web guest only allows single image]`**。
+  即游客被业务限制为只允许下图片，zip 必须登录态取链。参数/UA/签名全部正确，只差登录 Cookie。
 
 ### 踩过的三个 41020（token 校验异常）
 
