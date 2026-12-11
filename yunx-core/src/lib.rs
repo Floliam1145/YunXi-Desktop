@@ -5,4 +5,11 @@
 pub mod aria2;
 pub mod download;
 pub mod github;
+pub mod gopeed;
+pub mod pan;
+pub mod pan_189;
+pub mod pan_dispatch;
+pub mod pan_starsea;
+pub mod pan_uc;
 pub mod quark;
+pub mod update;

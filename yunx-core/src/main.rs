@@ -85,6 +85,27 @@ async fn main() -> Result<()> {
             }
             println!("total={}", files.len());
         }
+        Some("pan") => {
+            let link = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("usage: yunx pan <share-url> [cookie] [pdir_fid]"))?;
+            let cookie = args.get(3).cloned().unwrap_or_default();
+            let pdir = args.get(4).cloned().unwrap_or_else(|| "0".to_string());
+            let kind = yunx_core::pan::detect(link)
+                .ok_or_else(|| anyhow::anyhow!("无法识别网盘类型：{link}"))?;
+            println!("[{}]", kind.name());
+            let files = yunx_core::pan_dispatch::list(link, &cookie, &pdir).await?;
+            for f in files.iter().take(100) {
+                println!(
+                    "{:<56} {:>14} fid={} {}",
+                    f.name,
+                    f.size,
+                    f.fid,
+                    if f.dir { "<DIR>" } else { "" }
+                );
+            }
+            println!("total={}", files.len());
+        }
         Some("link") => {
             let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx link <share-url> <cookie> <subdir_fid> <file_index>"))?;
             let cookie = args.get(3).ok_or_else(|| anyhow::anyhow!("missing cookie"))?;
@@ -209,6 +230,7 @@ async fn main() -> Result<()> {
             println!("  yunx link <share-url> <cookie> <subdir_fid> <file_index>");
             println!("  yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]");
             println!("  yunx lsmine <cookie> [dir_fid]");
+            println!("  yunx pan <share-url> [cookie] [pdir_fid]  (自动识别网盘)");
         }
     }
     Ok(())
