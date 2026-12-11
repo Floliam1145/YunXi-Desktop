@@ -550,13 +550,17 @@ function renderCloud(host) {
         body,
         confirmText: '删除',
         danger: true,
-        onConfirm: async () => {
+      })
+      .then(async (confirmed) => {
+        if (!confirmed || !state.current) return;
+        try {
           await invoke('cloud_delete', { platform: state.current.id, fid: file.fid });
           toast(`已删除「${name}」`, 'success');
           if (mounted()) loadDir(currentToken());
-        },
-      })
-      .catch((err) => toast('删除失败：' + errText(err), 'error'));
+        } catch (err) {
+          toast('删除失败：' + errText(err), 'error');
+        }
+      });
   }
 
   async function renameFile(file) {

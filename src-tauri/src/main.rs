@@ -131,6 +131,32 @@ async fn download(
     Ok(path.to_string_lossy().to_string())
 }
 
+/// 各网盘 CDN 直链下载需要的请求头（对齐 Kotlin 每平台 (url, headers)）。
+fn download_headers(platform: &str, cookie: &str) -> Vec<(String, String)> {
+    let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+    let mut h = vec![("User-Agent".to_string(), ua.to_string())];
+    if !cookie.is_empty() {
+        h.push(("Cookie".to_string(), cookie.to_string()));
+    }
+    let referer = match platform {
+        "quark" => "https://pan.quark.cn/",
+        "uc" => "https://drive.uc.cn/",
+        "baidu" => "https://pan.baidu.com/",
+        "c139" => "https://yun.139.com/",
+        "guangya" => "https://www.guangyapan.com/",
+        "pan115" => "https://115.com/",
+        "pan123" => "https://www.123pan.com/",
+        "pan189" => "https://cloud.189.cn/",
+        "xunlei" => "https://pan.xunlei.com/",
+        "lanzou" => "https://www.lanzou.com/",
+        _ => "",
+    };
+    if !referer.is_empty() {
+        h.push(("Referer".to_string(), referer.to_string()));
+    }
+    h
+}
+
 // ---------------- 任务管理 ----------------
 
 #[tauri::command]
@@ -233,7 +259,8 @@ async fn cloud_download(
     let url = yunx_core::cloud::download_link(&platform, &cookie, &fid)
         .await
         .map_err(|e| e.to_string())?;
-    mgr.add(url, file_name, vec![], save_dir, engine, threads)
+    let headers = download_headers(&platform, &cookie);
+    mgr.add(url, file_name, headers, save_dir, engine, threads)
         .await
         .map_err(|e| e.to_string())
 }
@@ -275,6 +302,16 @@ fn accounts_list(
         .into_iter()
         .map(|a| serde_json::to_value(a).unwrap_or_default())
         .collect()
+}
+
+#[tauri::command]
+fn account_active(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+) -> Option<serde_json::Value> {
+    accounts
+        .active(&platform)
+        .map(|a| serde_json::to_value(a).unwrap_or_default())
 }
 
 #[tauri::command]
@@ -485,6 +522,35 @@ fn main() {
             app.manage(Arc::new(yunx_core::accounts::AccountStore::new()));
             app.manage(Arc::new(yunx_core::login::LoginHub::new()));
 
+            // 系统托盘：左键显示窗口，菜单可退出
+            let show_item = tauri::menu::MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
+            let quit_item = tauri::menu::MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+            let menu = tauri::menu::Menu::with_items(app, &[&show_item, &quit_item])?;
+            let tick = tauri::image::Image::from_bytes(include_bytes!("../icons/icon.ico"))?;
+            tauri::tray::TrayIconBuilder::new()
+                .icon(tick)
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let tauri::tray::TrayIconEvent::Click { .. } = event {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.set_focus();
+                        }
+                    }
+                })
+                .build(app)?;
+
             if std::env::var("YUNX_SELFTEST").is_ok() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
@@ -529,6 +595,7 @@ fn main() {
             cloud_delete,
             cloud_rename,
             accounts_list,
+            account_active,
             account_set,
             account_remove,
             account_save,

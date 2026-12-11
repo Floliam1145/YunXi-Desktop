@@ -379,13 +379,17 @@ function renderSettings(host) {
         body,
         confirmText: '删除',
         danger: true,
-        onConfirm: async () => {
+      })
+      .then(async (confirmed) => {
+        if (!confirmed) return;
+        try {
           await invoke('account_remove', { platform: platform.id, accountId: account.id });
           toast('账号已删除', 'success');
           await loadAccounts();
-        },
-      })
-      .catch((err) => toast('删除账号失败：' + errText(err), 'error'));
+        } catch (err) {
+          toast('删除账号失败：' + errText(err), 'error');
+        }
+      });
   }
 
   /* ===================== 网页登录轮询 ===================== */

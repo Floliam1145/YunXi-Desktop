@@ -8,6 +8,17 @@ Kotlin 版功能完整、持续可用；本仓用 Rust 重写以缩小体积、�
 
 ## 当前进度
 
+**桌面应用（与 Kotlin 原版功能对齐）**
+- [x] 完整 UI：自定义标题栏、左侧导航（解析/下载/云盘/设置）、关于页、系统托盘
+- [x] 解析页：自动识别网盘、Cookie 输入、目录导航、行内下载进度
+- [x] 下载页：任务列表（队列/并发/暂停/继续/取消/重试/删除）、实时进度与速度
+- [x] 云盘页：10 个网盘个人盘浏览、下载入队、删除
+- [x] 设置页：账号登录（WebView 抓 Cookie）、引擎状态与一键准备/启停、主题色/深浅色、线程数、保存目录
+- [x] 任务管理：JSON 持久化、并发槽、暂停/恢复/重试、引擎回退
+- [x] 引擎：aria2/gopeed 自动部署（GitHub release → sha256 → 解压 → 启动）
+- [x] 上传（夸克 OSS 分片）、HLS(m3u8) 下载
+- [x] 更新检查（设置/关于页）
+
 **核心链路**
 - [x] Cargo workspace：`yunx-core`（lib，解析/下载）+ `yunx-core` bin `yunx`（CLI）+ `src-tauri`（Tauri 壳）
 - [x] GitHub 直链解析（releases / raw / blob→raw）与下载
