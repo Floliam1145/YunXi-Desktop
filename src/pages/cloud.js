@@ -49,6 +49,8 @@ const ACCOUNTS = (() => {
     dirLoading: false,
     error: '',
     menuOpen: null, // 展开「…」菜单的平台 id
+    menuX: 0,
+    menuY: 0,
   };
 
   let pendingLogin = null; // { platform, sessionId, statusText }
@@ -245,14 +247,19 @@ const ACCOUNTS = (() => {
     return platformOf(platformId).label || platformId;
   }
 
-  async function startLogin(platformId) {
+  async function startLogin(platformId, enterBrowse) {
     if (pendingLogin) {
       toast('请先完成或取消当前登录', 'info');
       return;
     }
     try {
       const sessionId = await invoke('login_start', { platform: platformId });
-      pendingLogin = { platform: platformId, sessionId, statusText: '等待在登录窗口完成登录…' };
+      pendingLogin = {
+        platform: platformId,
+        sessionId,
+        statusText: '等待在登录窗口完成登录…',
+        enterBrowse: !!enterBrowse, // 只有「点卡片」发起的登录才在成功后进入浏览
+      };
       toast('已打开' + loginLabel(platformId) + '登录窗口，登录完成后自动保存', 'info');
       render();
       schedulePoll();
@@ -297,9 +304,11 @@ const ACCOUNTS = (() => {
         }
         toast('登录成功，账号已保存', 'success');
         await loadPlatforms();
-        // 登录成功直接进入该网盘浏览（对齐原版：点卡片未登录 → 登录后进入）
-        const p = platformOf(session.platform);
-        if (p) openPlatform({ ...p, logged_in: true });
+        if (session.enterBrowse) {
+          // 点卡片发起：登录成功后进入该网盘浏览
+          const p = platformOf(session.platform);
+          if (p) openPlatform({ ...p, logged_in: true });
+        }
         return;
       }
       pendingLogin = null;
@@ -410,6 +419,12 @@ const ACCOUNTS = (() => {
       const menuBtn = button('⋯', 'icon-btn', (e) => {
         e.stopPropagation();
         view.menuOpen = view.menuOpen === platform.id ? null : platform.id;
+        view.menuX = e.clientX;
+        view.menuY = e.clientY;
+        // 立刻用点击坐标定位菜单（此时菜单元素尚未布局）
+        const rect = e.currentTarget.getBoundingClientRect();
+        view.menuX = rect.right;
+        view.menuY = rect.bottom;
         render();
       });
       menuBtn.title = '更多';
@@ -421,7 +436,7 @@ const ACCOUNTS = (() => {
         } else {
           menu.append(button(platform.logged_in ? '重新登录' : '网页登录', 'dropdown-item', () => {
             view.menuOpen = null;
-            startLogin(platform.id);
+            startLogin(platform.id, false);
           }));
           if (platform.logged_in) {
             menu.append(button('删除账号', 'dropdown-item danger', () => {
@@ -430,17 +445,16 @@ const ACCOUNTS = (() => {
             }));
           }
         }
-        // fixed 定位到按钮下方；下方空间不足则向上展开（最底部卡片也能完整显示）
-        const btnRect = menuBtn.getBoundingClientRect();
+        // fixed 定位到按钮下方（用点击时记录的按钮坐标）；下方空间不足则向上展开
         const menuH = menu.children.length * 38 + 12;
-        const spaceBelow = window.innerHeight - btnRect.bottom;
+        const spaceBelow = window.innerHeight - view.menuY;
         const openUp = spaceBelow < menuH + 10;
-        menu.style.right = Math.max(8, window.innerWidth - btnRect.right) + 'px';
+        menu.style.right = Math.max(8, window.innerWidth - view.menuX) + 'px';
         if (openUp) {
-          menu.style.bottom = Math.max(8, window.innerHeight - btnRect.top + 6) + 'px';
+          menu.style.bottom = Math.max(8, window.innerHeight - view.menuY + 6) + 'px';
           menu.style.top = 'auto';
         } else {
-          menu.style.top = (btnRect.bottom + 6) + 'px';
+          menu.style.top = (view.menuY + 6) + 'px';
           menu.style.bottom = 'auto';
         }
         actions.append(menu);
@@ -498,6 +512,14 @@ const ACCOUNTS = (() => {
     if (view.stack.length) crumbs.append(button('↑ 上级', 'btn btn-ghost btn-xs', goUp));
     host.append(crumbs);
 
+    if (pendingLogin && pendingLogin.enterBrowse && pendingLogin.platform === view.selected) {
+      const waitCard = el('div', 'card stack');
+      waitCard.append(loadingBlock('等待在登录窗口完成登录…'));
+      waitCard.append(el('div', 'hint', '登录成功后会自动加载该网盘的文件列表'));
+      waitCard.append(button('取消登录', 'btn btn-sm btn-outline', cancelLogin));
+      host.append(waitCard);
+      return;
+    }
     if (view.dirLoading) {
       host.append(loadingBlock('读取目录…'));
     } else if (view.error) {
