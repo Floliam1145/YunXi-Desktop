@@ -445,11 +445,46 @@ fn account_save(
 
 // ---------------- 登录（WebView 登录窗口 + Cookie 抓取） ----------------
 
-/// 关闭内嵌的登录 webview（登录成功/取消/失败时调用）。
+/// 登录前窗口尺寸（放大/缩回动画用）。
+static LOGIN_ORIG_SIZE: std::sync::Mutex<Option<tauri::LogicalSize<f64>>> =
+    std::sync::Mutex::new(None);
+
+/// 窗口尺寸过渡动画（ease-out cubic，约 300ms）。
+fn animate_window_size(
+    window: tauri::Window,
+    from: tauri::LogicalSize<f64>,
+    to: tauri::LogicalSize<f64>,
+    total_ms: u64,
+) {
+    std::thread::spawn(move || {
+        let frames: u32 = 22;
+        for i in 0..=frames {
+            let t = i as f64 / frames as f64;
+            let e = 1.0 - (1.0 - t).powi(3);
+            let w = from.width + (to.width - from.width) * e;
+            let h = from.height + (to.height - from.height) * e;
+            let _ = window.set_size(tauri::LogicalSize::new(w, h));
+            if i < frames {
+                std::thread::sleep(std::time::Duration::from_millis(total_ms / frames as u64));
+            }
+        }
+    });
+}
+
+/// 关闭内嵌的登录 webview；如果窗口因登录被放大，动画缩回原尺寸。
 fn close_login_webview(app: &tauri::AppHandle) {
     for label in ["login-webview", "login-bar"] {
         if let Some(wv) = app.get_webview(label) {
             let _ = wv.close();
+        }
+    }
+    if let Some(main_win) = app.get_window("main") {
+        if let Some(orig) = LOGIN_ORIG_SIZE.lock().ok().and_then(|mut g| g.take()) {
+            let scale = main_win.scale_factor().unwrap_or(1.0);
+            if let Ok(size) = main_win.inner_size() {
+                let current = size.to_logical::<f64>(scale);
+                animate_window_size(main_win, current, orig, 260);
+            }
         }
     }
 }
@@ -467,10 +502,24 @@ async fn login_start(
     close_login_webview(&app);
     let session_id = hub.start(&platform);
     let window = app.get_window("main").ok_or("主窗口不存在")?;
-    // inner_size() 是物理像素；add_child 用逻辑像素 → 必须按 DPI 缩放换算
+    // 登录时把窗口动画放大到 16:9（1280x720）以便完整显示登录页；结束后缩回
     let scale = window.scale_factor().unwrap_or(1.0);
     let size = window.inner_size().map_err(|e| e.to_string())?;
-    let logical = size.to_logical::<f64>(scale);
+    let current = size.to_logical::<f64>(scale);
+    const LOGIN_W: f64 = 1280.0;
+    const LOGIN_H: f64 = 720.0;
+    if current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0 {
+        if let Ok(mut g) = LOGIN_ORIG_SIZE.lock() {
+            if g.is_none() {
+                *g = Some(current);
+            }
+        }
+        animate_window_size(window.clone(), current, tauri::LogicalSize::new(LOGIN_W, LOGIN_H), 300);
+        std::thread::sleep(std::time::Duration::from_millis(330));
+    }
+    // 动画后再取最终尺寸并换算逻辑像素（add_child 用逻辑像素）
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let logical = size.to_logical::<f64>(window.scale_factor().unwrap_or(scale));
     let width = logical.width;
     let height = logical.height;
     const BAR_H: f64 = 44.0;
