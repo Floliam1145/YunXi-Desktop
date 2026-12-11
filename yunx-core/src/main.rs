@@ -47,8 +47,9 @@ async fn main() -> Result<()> {
             let dir = args.get(4).cloned().unwrap_or_else(|| "0".to_string());
             let idx: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
             let share = quark::parse_share_url(link)?;
-            let token = quark::share_token(&share, cookie).await?;
-            let files = quark::list_share(&share, cookie, &dir).await?;
+            // 必须用 list_share_with_token 拿回「列这份列表时用的 stoken」：
+            // 文件 token 只与它配对，另取一个 stoken 取链必回 41020（坑 #3）。
+            let (token, files) = quark::list_share_with_token(&share, cookie, &dir).await?;
             let file = files.get(idx).ok_or_else(|| anyhow::anyhow!("index out of range"))?;
             println!("file={} size={}", file.file_name, file.size);
             let url = quark::share_download_link(&share, &token, file, cookie).await?;
