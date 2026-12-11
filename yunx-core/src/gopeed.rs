@@ -181,6 +181,11 @@ impl Gopeed {
         threads: u32,
     ) -> Result<String> {
         let mut header_map = serde_json::Map::new();
+        // 默认浏览器 UA（部分网盘 CDN 对非浏览器 UA 限速）
+        header_map.insert(
+            "User-Agent".into(),
+            json!("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"),
+        );
         for (k, v) in headers {
             header_map.insert(k.clone(), json!(v));
         }

@@ -145,6 +145,10 @@ impl Aria2 {
                 "--console-log-level=warn",
                 "--allow-overwrite=true",
                 "--auto-file-renaming=false",
+                "--file-allocation=none",
+                "--disk-cache=64M",
+                "--max-overall-download-limit=0",
+                "--summary-interval=0",
                 &format!("--dir={}", download_dir.display()),
             ])
             .stdout(Stdio::null())
@@ -230,6 +234,9 @@ impl Aria2 {
             options.insert("max-connection-per-server".into(), json!(split));
             options.insert("min-split-size".into(), json!("1M"));
         }
+        // 默认浏览器 UA：网盘 CDN 对 aria2/1.x UA 常降速，浏览器 UA 才能走满速节点
+        let default_ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+        options.insert("user-agent".into(), json!(default_ua));
         let mut header_lines: Vec<Value> = Vec::new();
         for (raw_name, raw_value) in headers {
             let name = raw_name.trim();
