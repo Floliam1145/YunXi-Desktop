@@ -808,7 +808,10 @@ async function initGlobalEvents() {
   await listen('task-updated', (event) => {
     const payload = (event && event.payload) || {};
     const task = payload.task || payload;
-    if (task && task.id !== undefined && task.id !== null) upsertTask(task);
+    if (task && task.id !== undefined && task.id !== null) {
+      upsertTask(task);
+      syncJobFromTask(task);
+    }
   });
 
   // 兜底轮询：下载页在前台、且存在进行中任务时静默刷新（后端事件缺失也能更新）
@@ -1488,6 +1491,46 @@ function paintJob(fileName) {
   }
 }
 
+/** task-updated 事件：把任务管理器的下载进度同步到解析页对应文件行 */
+function syncJobFromTask(task) {
+  const name = String(task.name || '');
+  const job = dlJobs.get(name);
+  if (!job) return;
+  job.downloaded = num(task.downloaded);
+  if (num(task.total) > 0) job.total = num(task.total);
+  const st = String(task.status || '');
+  if (st === 'done') {
+    job.active = false;
+    job.done = true;
+    job.path = String(task.save_path || job.path);
+    job.downloaded = job.total || job.downloaded;
+    paintJob(name);
+    toast('已保存到 ' + (job.path || '下载目录'), 'success', 4200);
+    window.setTimeout(() => {
+      if (dlJobs.get(name) === job) {
+        dlJobs.delete(name);
+        if (findFileRow(name)) paintJob(name);
+      }
+    }, 2200);
+  } else if (st === 'failed' || st === 'error') {
+    job.active = false;
+    job.error = String(task.error || '下载失败');
+    paintJob(name);
+    window.setTimeout(() => {
+      if (dlJobs.get(name) === job) {
+        dlJobs.delete(name);
+        if (findFileRow(name)) paintJob(name);
+      }
+    }, 6000);
+  } else if (st === 'paused') {
+    job.active = false;
+    paintJob(name);
+  } else {
+    job.active = true;
+    paintJob(name);
+  }
+}
+
 /** 全局 download-progress 事件入口：更新对应文件行的进度条 */
 function onDownloadProgress(payload) {
   const fileName = String(payload.file_name || '');
@@ -1588,7 +1631,7 @@ function prepareLinkDialog(file, index) {
   });
 }
 
-/** 下载单个分享文件：先取链（进度对话框）→ 再下载，期间靠 download-progress 更新进度 */
+/** 下载单个分享文件：先取链（进度对话框）→ 创建下载任务（下载页可见） */
 async function startFileDownload(file, index) {
   const fileName = String(file.file_name || '');
   const existing = dlJobs.get(fileName);
@@ -1610,37 +1653,20 @@ async function startFileDownload(file, index) {
 
   try {
     const savePath = String(setting('save_dir', '') || '');
-    const saved = await invoke('pan_download_url', {
+    // 交给任务管理器：下载页可见、可暂停/继续/重试，进度经 task-updated 事件回到行内
+    await invoke('task_add', {
       url: prepared.url,
-      fileName: prepared.name || fileName,
+      fileName,
+      headers: [],
       saveDir: savePath,
-      useAria2: currentEngine() === 'aria2',
+      engine: String(setting('engine', 'builtin') || 'builtin'),
       threads: currentThreads(),
     });
-    job.active = false;
-    job.done = true;
-    job.path = String(saved || '');
-    job.downloaded = job.total || job.downloaded;
-    paintJob(fileName);
-    toast('已保存到 ' + (job.path || '下载目录'), 'success', 4200);
-    // 完成后保留 2 秒「已完成」态，再恢复成可再次下载的普通行
-    window.setTimeout(() => {
-      if (dlJobs.get(fileName) === job) {
-        dlJobs.delete(fileName);
-        paintJob(fileName);
-      }
-    }, 2200);
   } catch (err) {
     job.active = false;
     job.error = errorText(err);
     paintJob(fileName);
-    toast('下载失败：' + job.error, 'error', 5000);
-    window.setTimeout(() => {
-      if (dlJobs.get(fileName) === job) {
-        dlJobs.delete(fileName);
-        if (findFileRow(fileName)) paintJob(fileName);
-      }
-    }, 6000);
+    toast('加入下载失败：' + job.error, 'error', 5000);
   }
 }
 
