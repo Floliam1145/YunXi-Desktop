@@ -799,12 +799,17 @@ const ACCOUNTS = (() => {
     const host = view.host;
     if (!host || !host.isConnected) return;
     host.replaceChildren();
-    host.classList.remove('page-enter', 'browse-in', 'browse-back');
-    // 立即播滑动动画（点击即进入，不必等目录加载完成）
+    host.classList.remove('page-enter');
+    // 立即播滑动动画（点击即进入，不必等目录加载完成）。
+    // 注意：后续「加载完成」的 render 不要移除动画类，否则会打断正在播的滑动。
     if (view.navAnim === 'in') {
+      host.classList.remove('browse-in', 'browse-back');
+      void host.offsetWidth; // 强制重排以重启动画
       host.classList.add('browse-in');
       view.navAnim = null;
     } else if (view.navAnim === 'back') {
+      host.classList.remove('browse-in', 'browse-back');
+      void host.offsetWidth;
       host.classList.add('browse-back');
       view.navAnim = null;
     }
