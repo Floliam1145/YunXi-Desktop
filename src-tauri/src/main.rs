@@ -1238,6 +1238,9 @@ fn main() {
                                 }
                             }
                         }
+                        // 点 X 关闭窗口 = 退出应用（不留后台实例，避免再次打开出现多实例互相覆盖尺寸）
+                        handle.exit(0);
+                        return;
                     }
                     if let tauri::WindowEvent::Resized(size) = event {
                         // 记忆窗口尺寸：登录过程（展开/缩回）不记录；防抖 600ms 后写入
