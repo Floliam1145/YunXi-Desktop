@@ -1495,6 +1495,17 @@ struct SmsChallenge {
     token: String,
 }
 
+/// 独立发送短信验证码（短信登录第一步）：返回 (credit_key, token)，随后把验证码交给
+/// [`login_with_sms`]。成功条件与内部流程一致（拿到 creditkey 才算成功）。
+pub async fn send_sms(mobile: &str) -> Result<(String, String)> {
+    if mobile.trim().is_empty() {
+        bail!("请输入手机号");
+    }
+    let http = client()?;
+    let challenge = send_sms_code(&http, mobile.trim()).await?;
+    Ok((challenge.credit_key, challenge.token))
+}
+
 /// 发送短信验证码：拿到 creditkey 才算成功（Android ViewModel 同款判定），否则按失败处理。
 async fn send_sms_code(http: &reqwest::Client, mobile: &str) -> Result<SmsChallenge> {
     let (status, json) =

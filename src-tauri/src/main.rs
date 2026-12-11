@@ -483,6 +483,21 @@ async fn account_password_login(
     }
 }
 
+/// 短信登录第一步：发送验证码（仅迅雷），返回 credit_key/token 供后续验证。
+#[tauri::command]
+async fn account_sms_send(
+    platform: String,
+    mobile: String,
+) -> Result<serde_json::Value, String> {
+    if platform.to_lowercase() != "xunlei" {
+        return Err("该平台不支持短信登录".into());
+    }
+    let (credit_key, token) = yunx_core::pan_xunlei::send_sms(&mobile)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "creditKey": credit_key, "token": token }))
+}
+
 /// 迅雷短信验证登录（第二步）。
 #[tauri::command]
 async fn account_sms_login(
@@ -1121,6 +1136,7 @@ fn main() {
             account_active,
             account_set,
             account_password_login,
+            account_sms_send,
             account_sms_login,
             account_remove,
             account_save,
