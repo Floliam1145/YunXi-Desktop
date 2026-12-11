@@ -799,7 +799,7 @@ const ACCOUNTS = (() => {
     const host = view.host;
     if (!host || !host.isConnected) return;
     host.replaceChildren();
-    host.classList.remove('browse-in', 'browse-back');
+    host.classList.remove('page-enter', 'browse-in', 'browse-back');
     if (view.navAnim === 'in') host.classList.add('browse-in');
     else if (view.navAnim === 'back') host.classList.add('browse-back');
     view.navAnim = null;
