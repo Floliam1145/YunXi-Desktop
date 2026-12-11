@@ -638,10 +638,10 @@ fn close_login_webview(app: &tauri::AppHandle) {
                     let _ = wv.close();
                 }
             }
-            // 主界面黑罩淡出，恢复应用界面
+            // 恢复应用界面：黑罩淡出 + 内容淡入
             if let Some(main_wv) = handle.get_webview("main") {
                 let _ = main_wv.eval(
-                    "(function(){var v=document.getElementById('main-veil');if(v){v.style.transition='opacity .32s ease';v.style.opacity='0';setTimeout(function(){v.remove();},360);}})();",
+                    "(function(){var v=document.getElementById('main-veil');if(v){v.style.transition='opacity .28s ease';v.style.opacity='0';setTimeout(function(){v.remove();},320);}document.body.style.transition='opacity .3s ease';document.body.style.opacity='1';})();",
                 );
             }
         });
@@ -684,13 +684,19 @@ async fn login_start(
     let height = logical.height;
     const BAR_H: f64 = 44.0;
 
-    // ① 主界面盖上黑色遮罩淡入（黑场前奏，不透明→不会闪白）
+    // ① 主界面淡出（可见的渐隐动画：内容 opacity 1→0，露出深色窗口底）
     if let Some(main_wv) = app.get_webview("main") {
         let _ = main_wv.eval(
-            "(function(){var old=document.getElementById('main-veil');if(old){old.remove();}var v=document.createElement('div');v.id='main-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483646;opacity:0;transition:opacity .25s ease;pointer-events:none;';document.body.appendChild(v);requestAnimationFrame(function(){v.style.opacity='1';});})();",
+            "document.body.style.transition='opacity .22s ease';document.body.style.opacity='0';",
         );
     }
-    std::thread::sleep(std::time::Duration::from_millis(260));
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    // ② 淡出完成后盖上纯黑罩（保证后续黑场纯净，不再有任何露出）
+    if let Some(main_wv) = app.get_webview("main") {
+        let _ = main_wv.eval(
+            "(function(){var old=document.getElementById('main-veil');if(old){old.remove();}var v=document.createElement('div');v.id='main-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483646;opacity:1;pointer-events:none;';document.body.appendChild(v);})();",
+        );
+    }
 
     // 登录页（顶栏在窗口展开完成后再滑出）
     let _ = (width, BAR_H);
