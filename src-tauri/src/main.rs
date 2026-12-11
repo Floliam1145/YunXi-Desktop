@@ -720,13 +720,10 @@ async fn login_start(
                         let current = size.to_logical::<f64>(scale);
                         let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
                         if needs_grow {
-                        // ① 展开期间把登录页移出屏幕：窗口只显示主界面黑罩（纯黑场）。
-                        //    顺序：先移出（不 resize）→ 再在屏幕外设最终尺寸 → 移回时只改位置，
-                        //    全程无可见 resize 重绘，避免移入瞬间的闪白。
+                        // ① 页面已在屏幕外加载完成（加载阶段用户看到的是黑场）。
+                        //    在屏幕外把尺寸设为最终值，并确保黑罩在位且不透明。
                         if let Some(page) = handle.get_webview("login-webview") {
-                            let _ = page.set_position(tauri::LogicalPosition::new(-20000.0, -20000.0));
                             let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
-                            // 移出期间确保黑罩在位且不透明（防止页面自身逻辑移除过）
                             let _ = page.eval(
                                 "(function(){var v=document.getElementById('yunx-veil');if(!v){v=document.createElement('div');v.id='yunx-veil';document.documentElement.appendChild(v);}v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';})();",
                             );
@@ -755,7 +752,11 @@ async fn login_start(
                         }
                         slide_in_login_bar(&handle, LOGIN_W, 44.0);
                     } else {
-                        // 不需要放大：直接淡出黑罩
+                        // 不需要放大：页面从屏幕外移回并就位，再淡出黑罩
+                        if let Some(page) = handle.get_webview("login-webview") {
+                            let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(150));
                         if let Some(page_wv) = handle.get_webview("login-webview") {
                             let _ = page_wv.eval(
                                 "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .45s ease';v.style.opacity='0';setTimeout(function(){v.remove();},500);}",
@@ -774,10 +775,12 @@ async fn login_start(
             });
         }
     });
+    // 登录页加载期间放在屏幕外：用户看到的是主界面黑罩（黑场），
+    // 页面首次渲染的白底完全不可见；展开完成后再移入。
     window
         .add_child(
             page,
-            tauri::LogicalPosition::new(0.0, BAR_H),
+            tauri::LogicalPosition::new(-20000.0, BAR_H),
             tauri::LogicalSize::new(width, height - BAR_H),
         )
         .map_err(|e| e.to_string())?;
