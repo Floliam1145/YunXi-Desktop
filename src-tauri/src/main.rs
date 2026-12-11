@@ -1244,6 +1244,15 @@ $form.MaximizeBox = $false
 $form.MinimizeBox = $false
 $form.TopMost = $true
 
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class DwmDark {
+  [DllImport("dwmapi.dll")]
+  public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+}
+'@
+
 $iconPath = Join-Path $PSScriptRoot 'app.ico'
 if (Test-Path $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {} }
 
@@ -1279,6 +1288,14 @@ $installJob = Start-Job -ScriptBlock {
     Start-Process -FilePath $tmp -ArgumentList '/silent','/install' -Verb RunAs -Wait | Out-Null
   } catch { }
 }
+
+$form.Add_Shown({
+  try {
+    $d = 1
+    [void][DwmDark]::DwmSetWindowAttribute($form.Handle, 20, [ref]$d, 4)
+    [void][DwmDark]::DwmSetWindowAttribute($form.Handle, 19, [ref]$d, 4)
+  } catch {}
+})
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 400
@@ -1391,6 +1408,11 @@ fn main() {
                 }
                 // 作废启动瞬间可能排队中的 resize 防抖任务（避免用初始配置尺寸覆盖记忆值）
                 RESIZE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                // 尺寸恢复完成后再显示窗口：用户看不到从默认尺寸跳到记忆尺寸的过程
+                if let Some(win) = app.get_window("main") {
+                    let _ = win.show();
+                    let _ = win.set_focus();
+                }
             }
 
             // 主窗口尺寸变化时：内嵌登录视图跟随 + 记忆尺寸（防抖）

@@ -17,7 +17,8 @@
         "minHeight": 300,
         "resizable": true,
         "decorations": false,
-        "backgroundColor": "#141218"
+        "backgroundColor": "#141218",
+        "visible": false
       }
     ],
     "security": {
