@@ -730,16 +730,11 @@ const ACCOUNTS = (() => {
           }));
         }
         actions.append(button('删除', 'btn btn-sm btn-ghost', async () => {
-          const ok = await ui.dialog({
-            title: '删除账号',
-            body: '确定删除「' + (acc.nickname || acc.id) + '」？',
-            confirmText: '删除',
-          });
-          if (!ok) return;
           try {
             await invoke('account_remove', { platform: platform.id, accountId: acc.id });
             toast('账号已删除', 'success');
             closeDialog(true);
+            openAccountsDialog(platform);
           } catch (e) {
             toast('删除失败：' + errText(e), 'error');
           }
@@ -890,12 +885,7 @@ const ACCOUNTS = (() => {
               startAccountManager(platform);
             }));
           }
-          if (platform.logged_in) {
-            menu.append(button('删除账号', 'dropdown-item danger', () => {
-              view.menuOpen = null;
-              removeAccount(platform.id);
-            }));
-          }
+
         }
         // fixed 定位到按钮下方（用点击时记录的按钮坐标）；下方空间不足则向上展开
         const menuH = menu.children.length * 38 + 12;
@@ -918,16 +908,8 @@ const ACCOUNTS = (() => {
     });
     host.append(list);
 
-    // 登录进行中：顶部状态条 + 取消
-    if (pendingLogin) {
-      const bar = el('div', 'card row-between');
-      bar.append(el('div', 'hint', pendingLogin.statusText));
-      bar.append(button('取消登录', 'btn btn-sm btn-outline', cancelLogin));
-      host.append(bar);
-    }
-
     const tip = el('div', 'hint');
-    tip.textContent = '登录窗口弹出后在其中完成登录；不想登录可点「取消登录」或直接关闭登录窗口。';
+    tip.textContent = '点网盘卡片可登录并浏览个人盘；登录后可在「⋯」里管理多个账号。';
     host.append(tip);
   }
 
@@ -966,7 +948,7 @@ const ACCOUNTS = (() => {
 
     if (pendingLogin && pendingLogin.enterBrowse && pendingLogin.platform === view.selected) {
       const waitCard = el('div', 'card stack');
-      waitCard.append(loadingBlock('等待在登录窗口完成登录…'));
+      waitCard.append(loadingBlock('等待登录完成…'));
       waitCard.append(el('div', 'hint', '登录成功后会自动加载该网盘的文件列表'));
       waitCard.append(button('取消登录', 'btn btn-sm btn-outline', cancelLogin));
       host.append(waitCard);

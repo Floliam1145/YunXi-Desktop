@@ -430,6 +430,7 @@ button:focus:not(:focus-visible) {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .row-between {
@@ -438,6 +439,7 @@ button:focus:not(:focus-visible) {
   justify-content: space-between;
   gap: 8px;
   min-width: 0;
+  flex-wrap: wrap;
 }
 
 .spacer {
@@ -1436,7 +1438,7 @@ button:focus:not(:focus-visible) {
 
 /* ===== 引擎详情卡 ===== */
 .engine-card { padding: 12px 14px; border-radius: 14px; background: var(--surface2); display: flex; flex-direction: column; gap: 6px; }
-.engine-path { font-size: 11px; color: var(--variant, #CAC4D0); word-break: break-all; opacity: .85; }
+.engine-path { font-size: 11px; color: var(--variant, #CAC4D0); word-break: break-all; overflow-wrap: anywhere; opacity: .85; max-width: 100%; }
 
 /* ===== 线程数滑块 ===== */
 .thread-row { display: flex; align-items: center; gap: 10px; }
