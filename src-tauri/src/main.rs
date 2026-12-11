@@ -487,10 +487,10 @@ fn close_login_webview(app: &tauri::AppHandle) {
             // 退出黑幕：先淡入黑色遮罩（完成/取消都有电影感过渡）
             if let Some(page) = handle.get_webview("login-webview") {
                 let _ = page.eval(
-                    "var v=document.getElementById('yunx-veil');if(!v){v=document.createElement('div');v.id='yunx-veil';document.documentElement.appendChild(v);}v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:0;transition:opacity .18s ease;pointer-events:none;';requestAnimationFrame(function(){v.style.opacity='1';});",
+                    "var v=document.getElementById('yunx-veil');if(!v){v=document.createElement('div');v.id='yunx-veil';document.documentElement.appendChild(v);}v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:0;transition:opacity .22s ease;pointer-events:none;';requestAnimationFrame(function(){v.style.opacity='1';});",
                 );
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
+            std::thread::sleep(std::time::Duration::from_millis(240));
             if let Some(win) = handle.get_window("main") {
                 let scale = win.scale_factor().unwrap_or(1.0);
                 if let Ok(size) = win.inner_size() {
@@ -505,6 +505,12 @@ fn close_login_webview(app: &tauri::AppHandle) {
                     let _ = wv.close();
                 }
             }
+            // 主界面黑罩淡出，恢复应用界面
+            if let Some(main_wv) = handle.get_webview("main") {
+                let _ = main_wv.eval(
+                    "(function(){var v=document.getElementById('main-veil');if(v){v.style.transition='opacity .32s ease';v.style.opacity='0';setTimeout(function(){v.remove();},360);}})();",
+                );
+            }
         });
     } else {
         for label in ["login-webview", "login-bar"] {
@@ -515,10 +521,6 @@ fn close_login_webview(app: &tauri::AppHandle) {
     }
     // 置 true：阻止关闭过程中迟到的 on_page_load 事件再次放大窗口
     LOGIN_ENLARGED.store(true, std::sync::atomic::Ordering::SeqCst);
-    // 恢复主界面（淡出过）
-    if let Some(main_wv) = app.get_webview("main") {
-        let _ = main_wv.eval("document.body.style.opacity='1';");
-    }
 }
 
 /// 网页登录：在**主窗口内**内嵌一个浏览器视图加载登录页（不是弹窗），
@@ -549,13 +551,13 @@ async fn login_start(
     let height = logical.height;
     const BAR_H: f64 = 44.0;
 
-    // ① 主界面淡出（黑色过渡前奏）
+    // ① 主界面盖上黑色遮罩淡入（黑场前奏，不透明→不会闪白）
     if let Some(main_wv) = app.get_webview("main") {
         let _ = main_wv.eval(
-            "document.body.style.transition='opacity .22s ease';document.body.style.opacity='0';",
+            "(function(){var old=document.getElementById('main-veil');if(old){old.remove();}var v=document.createElement('div');v.id='main-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483646;opacity:0;transition:opacity .25s ease;pointer-events:none;';document.body.appendChild(v);requestAnimationFrame(function(){v.style.opacity='1';});})();",
         );
     }
-    std::thread::sleep(std::time::Duration::from_millis(240));
+    std::thread::sleep(std::time::Duration::from_millis(260));
 
     // 顶部操作条（带「取消登录」按钮，Escape 也可取消）
     let bar_url = tauri::WebviewUrl::App(format!("/login-bar.html?platform={}", platform).into());
