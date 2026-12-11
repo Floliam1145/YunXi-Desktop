@@ -172,6 +172,7 @@ const ACCOUNTS = (() => {
     view.selected = platform.id;
     view.stack = [];
     view.files = [];
+    render(); // 立即滑入浏览视图（loading 状态）
     await loadDir('0');
   }
 
@@ -799,11 +800,11 @@ const ACCOUNTS = (() => {
     if (!host || !host.isConnected) return;
     host.replaceChildren();
     host.classList.remove('page-enter', 'browse-in', 'browse-back');
-    // 目录加载中先不播动画，等最终内容渲染时再播（否则动画浪费在 loading 占位上）
-    if (!view.dirLoading && view.navAnim === 'in') {
+    // 立即播滑动动画（点击即进入，不必等目录加载完成）
+    if (view.navAnim === 'in') {
       host.classList.add('browse-in');
       view.navAnim = null;
-    } else if (!view.dirLoading && view.navAnim === 'back') {
+    } else if (view.navAnim === 'back') {
       host.classList.add('browse-back');
       view.navAnim = null;
     }
