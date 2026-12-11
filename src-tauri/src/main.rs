@@ -1235,7 +1235,7 @@ Add-Type -AssemblyName System.Drawing
 
 $form = New-Object System.Windows.Forms.Form
 $form.Text = 'YunXi'
-$form.ClientSize = New-Object System.Drawing.Size(540, 214)
+$form.ClientSize = New-Object System.Drawing.Size(540, 150)
 $form.StartPosition = 'CenterScreen'
 $form.BackColor = [System.Drawing.Color]::FromArgb(18, 16, 26)
 $form.ForeColor = [System.Drawing.Color]::White
@@ -1247,27 +1247,19 @@ $form.TopMost = $true
 $iconPath = Join-Path $PSScriptRoot 'app.ico'
 if (Test-Path $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {} }
 
-$title = New-Object System.Windows.Forms.Label
-$title.Text = '正在准备运行环境'
-$title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 15, [System.Drawing.FontStyle]::Bold)
-$title.ForeColor = [System.Drawing.Color]::White
-$title.AutoSize = $true
-$title.Location = New-Object System.Drawing.Point(28, 30)
-$form.Controls.Add($title)
-
 $sub = New-Object System.Windows.Forms.Label
-$sub.Text = '首次启动需要安装 WebView2 组件（约 2MB），正在自动准备，请稍候…'
+$sub.Text = '正在准备运行环境：正在自动安装 WebView2 组件（约 2MB），请稍候…'
 $sub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
 $sub.ForeColor = [System.Drawing.Color]::FromArgb(196, 190, 208)
 $sub.AutoSize = $false
-$sub.Size = New-Object System.Drawing.Size(484, 24)
-$sub.Location = New-Object System.Drawing.Point(30, 74)
+$sub.Size = New-Object System.Drawing.Size(484, 44)
+$sub.Location = New-Object System.Drawing.Point(30, 34)
 $form.Controls.Add($sub)
 
 $bar = New-Object System.Windows.Forms.ProgressBar
 $bar.Style = 'Marquee'
 $bar.MarqueeAnimationSpeed = 24
-$bar.Location = New-Object System.Drawing.Point(30, 120)
+$bar.Location = New-Object System.Drawing.Point(30, 96)
 $bar.Size = New-Object System.Drawing.Size(480, 12)
 $form.Controls.Add($bar)
 
@@ -1276,7 +1268,7 @@ $hint.Text = '如弹出权限确认窗口，请点击「是」以完成安装'
 $hint.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
 $hint.ForeColor = [System.Drawing.Color]::FromArgb(150, 145, 165)
 $hint.AutoSize = $true
-$hint.Location = New-Object System.Drawing.Point(30, 152)
+$hint.Location = New-Object System.Drawing.Point(30, 122)
 $form.Controls.Add($hint)
 
 $installJob = Start-Job -ScriptBlock {
