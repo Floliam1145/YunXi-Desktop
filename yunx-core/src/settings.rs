@@ -21,7 +21,7 @@ pub struct Settings {
     /// 主窗口尺寸（启动时恢复）
     pub window_width: f64,
     pub window_height: f64,
-    /// 夸克取链方式：true=免转存（默认，直接换直链不写入网盘）
+    /// 夸克取链方式：true=免转存（直接换直链不写入网盘）；默认关闭（走转存）
     pub quark_no_save_download: bool,
 }
 
@@ -37,7 +37,7 @@ impl Default for Settings {
             github_token: String::new(),
             window_width: 480.0,
             window_height: 900.0,
-            quark_no_save_download: true,
+            quark_no_save_download: false,
         }
     }
 }

@@ -399,7 +399,7 @@ const SETTINGS = (() => {
         noSaveToggle.classList.toggle('on', on);
         noSaveToggle.setAttribute('aria-checked', on ? 'true' : 'false');
       };
-      let noSaveOn = String(settings().quark_no_save_download || 'true') !== 'false';
+      let noSaveOn = String(settings().quark_no_save_download || 'false') === 'true';
       syncNoSave(noSaveOn);
       noSaveToggle.addEventListener('click', async () => {
         noSaveOn = !noSaveOn;
