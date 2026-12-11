@@ -115,14 +115,10 @@ function renderAbout(host) {
   const hero = el('div', 'card stack');
 
   const heroTop = el('div', 'row');
-  const logo = el('div');
-  logo.style.cssText =
-    'flex:none;width:46px;height:46px;border-radius:14px;display:flex;align-items:center;' +
-    'justify-content:center;background:var(--primary);color:var(--on-primary);';
-  const logoIcon = el('span');
-  logoIcon.style.cssText = 'width:26px;height:26px;display:inline-flex;';
-  logoIcon.innerHTML = ICON_CLOUD;
-  logo.append(logoIcon);
+  const logo = document.createElement('img');
+  logo.src = 'assets/logos/app.png';
+  logo.alt = 'YunXi';
+  logo.style.cssText = 'flex:none;width:46px;height:46px;border-radius:14px;object-fit:contain;';
 
   const titleBox = el('div', 'grow');
   const appName = el('div', null, 'YunXi');
@@ -247,9 +243,31 @@ function renderAbout(host) {
     notesEl.style.userSelect = 'text';
     box.append(notesEl);
 
-    const openBtn = button('打开发布页', 'btn btn-sm', () => openUrl(result.html_url));
+    const setupUrl = String(result.setup_url || '');
+    const openBtn = button('打开发布页', 'btn btn-sm btn-ghost', () => openUrl(result.html_url));
     openBtn.disabled = !result.html_url;
-    box.append(actionRow(openBtn));
+    const updateBtn = button('立即更新', 'btn btn-sm', async () => {
+      if (!setupUrl) {
+        toast('该版本没有提供安装包，请从发布页手动下载', 'error');
+        return;
+      }
+      updateBtn.disabled = true;
+      updateBtn.innerHTML = '<span class="spinner"></span>下载安装中…';
+      const tip = hint('正在下载新版本并静默安装，完成后会自动重启…');
+      box.append(tip);
+      try {
+        await invoke('update_apply', { url: setupUrl });
+        // 后端会退出当前进程并启动新版本；这里通常不会继续执行
+      } catch (err) {
+        tip.remove();
+        updateBtn.disabled = false;
+        updateBtn.textContent = '立即更新';
+        toast('升级失败：' + errText(err), 'error');
+      }
+    });
+    updateBtn.disabled = !setupUrl;
+    if (!setupUrl) updateBtn.title = '该版本未提供安装包';
+    box.append(actionRow(updateBtn, openBtn));
     updateResultEl.append(box);
   }
 

@@ -27,9 +27,25 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/icon.ico"
-    ]
+    ],
+    "publisher": "CYQawa",
+    "copyright": "Copyright (C) 2026 CYQawa",
+    "category": "Utility",
+    "shortDescription": "网盘分享链接解析与多线程下载工具",
+    "longDescription": "YunXi 支持夸克/UC/百度/天翼/115/123/迅雷等网盘分享解析、B站等视频平台解析下载、多账号管理与多引擎高速下载。",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese"
+        ],
+        "displayLanguageSelector": false
+      }
+    }
   }
 }

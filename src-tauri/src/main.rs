@@ -1151,20 +1151,81 @@ async fn check_update() -> Result<serde_json::Value, String> {
         .await
         .map_err(|e| e.to_string())?;
     let current = env!("CARGO_PKG_VERSION");
+    // 找自动升级用的安装包资产（NSIS setup.exe）；没有则退化为打开发布页
+    let setup = release
+        .assets
+        .iter()
+        .find(|a| a.name.to_lowercase().ends_with(".exe") && a.name.to_lowercase().contains("setup"))
+        .or_else(|| release.assets.iter().find(|a| a.name.to_lowercase().ends_with(".exe")))
+        .map(|a| a.browser_download_url.clone())
+        .unwrap_or_default();
     Ok(serde_json::json!({
         "tag": release.tag_name,
         "current": current,
         "has_update": yunx_core::update::compare_versions(&release.tag_name, current) > 0,
         "html_url": release.html_url,
         "body": release.body,
+        "setup_url": setup,
     }))
+}
+
+/// 自动升级：下载最新安装包 → NSIS 静默安装（currentUser，无 UAC）→ 启动新版本 → 退出当前进程。
+#[tauri::command]
+async fn update_apply(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    if url.trim().is_empty() {
+        return Err("没有可用的安装包地址".into());
+    }
+    let tmp_dir = std::env::temp_dir().join("yunxi-update");
+    std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    let setup = tmp_dir.join("YunXi-setup.exe");
+    eprintln!("[update] downloading {url}");
+    // 下载（curl.exe：系统自带，支持进度简单）
+    let mut curl = std::process::Command::new("curl.exe");
+    #[cfg(target_os = "windows")]
+    no_window(&mut curl);
+    let status = curl
+        .args(["-L", "-s", "-o", setup.to_string_lossy().as_ref(), &url])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() || !setup.is_file() {
+        return Err("下载安装包失败，请检查网络后重试".into());
+    }
+    eprintln!("[update] installing (silent)...");
+    // NSIS 静默安装（/S）；currentUser 模式不需要管理员
+    let status = std::process::Command::new(&setup)
+        .arg("/S")
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("安装包执行失败，请从发布页手动更新".into());
+    }
+    // 找到安装后的新版本 exe 并启动（默认 currentUser 安装到 %LOCALAPPDATA%\YunXi）
+    let candidates = [
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| std::path::PathBuf::from(p).join("YunXi").join("YunXi.exe")),
+        std::env::var_os("LOCALAPPDATA")
+            .map(|p| std::path::PathBuf::from(p).join("YunXi").join("yunx-desktop.exe")),
+        std::env::current_exe().ok(),
+    ];
+    for candidate in candidates.into_iter().flatten() {
+        if candidate.is_file() {
+            let _ = std::process::Command::new(&candidate).spawn();
+            break;
+        }
+    }
+    let _ = std::fs::remove_file(&setup);
+    // 退出当前进程，让新版本接管
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
 fn open_url(url: String) {
-    let _ = std::process::Command::new("cmd")
-        .args(["/c", "start", "", &url])
-        .spawn();
+    // explorer.exe 打开链接不会闪控制台窗口
+    let mut cmd = std::process::Command::new("explorer.exe");
+    #[cfg(target_os = "windows")]
+    no_window(&mut cmd);
+    let _ = cmd.arg(&url).spawn();
 }
 
 #[tauri::command]
@@ -1179,6 +1240,13 @@ fn selftest_report(list: String, err: String) {
     eprintln!("[selftest] err={err}");
 }
 
+/// Windows：为子进程加 CREATE_NO_WINDOW，避免弹出/闪烁控制台窗口。
+#[cfg(target_os = "windows")]
+fn no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000)
+}
+
 /// 检测 WebView2 Runtime 是否已安装（注册表 + 安装目录双保险）。
 fn webview2_installed() -> bool {
     const GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
@@ -1188,10 +1256,10 @@ fn webview2_installed() -> bool {
         format!(r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{GUID}"),
     ];
     for key in keys {
-        if let Ok(out) = std::process::Command::new("reg")
-            .args(["query", &key, "/v", "pv"])
-            .output()
-        {
+        let mut cmd = std::process::Command::new("reg");
+        #[cfg(target_os = "windows")]
+        no_window(&mut cmd);
+        if let Ok(out) = cmd.args(["query", &key, "/v", "pv"]).output() {
             if out.status.success() && !out.stdout.is_empty() {
                 return true;
             }
@@ -1223,7 +1291,10 @@ fn ps_message(title: &str, text: &str) {
         text.replace('\'', "''"),
         title.replace('\'', "''")
     );
-    let _ = std::process::Command::new("powershell")
+    let mut ps = std::process::Command::new("powershell");
+    #[cfg(target_os = "windows")]
+    no_window(&mut ps);
+    let _ = ps
         .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
         .status();
 }
@@ -1357,7 +1428,10 @@ fn ensure_webview2() -> bool {
     script_bytes.extend_from_slice(script.as_bytes());
     if std::fs::write(&script_path, script_bytes).is_ok() {
         eprintln!("[webview2] showing install window...");
-        let _ = std::process::Command::new("powershell")
+        let mut pswin = std::process::Command::new("powershell");
+        #[cfg(target_os = "windows")]
+        no_window(&mut pswin);
+        let _ = pswin
             .args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -1370,14 +1444,20 @@ fn ensure_webview2() -> bool {
     } else {
         // 回退：无脚本时用 curl + 静默安装
         let tmp = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
-        let _ = std::process::Command::new("curl.exe")
+        let mut curl = std::process::Command::new("curl.exe");
+        #[cfg(target_os = "windows")]
+        no_window(&mut curl);
+        let _ = curl
             .args(["-L", "-s", "-o", tmp.to_string_lossy().as_ref(), "https://go.microsoft.com/fwlink/p/?LinkId=2124703"])
             .status();
         let ps = format!(
             "Start-Process -FilePath '{}' -ArgumentList '/silent','/install' -Verb RunAs -Wait",
             tmp.display()
         );
-        let _ = std::process::Command::new("powershell")
+        let mut pscmd = std::process::Command::new("powershell");
+        #[cfg(target_os = "windows")]
+        no_window(&mut pscmd);
+        let _ = pscmd
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
             .status();
     }
@@ -1601,6 +1681,7 @@ fn main() {
             open_data_dir,
             pick_directory,
             check_update,
+            update_apply,
             open_url,
             ping,
             selftest_report
