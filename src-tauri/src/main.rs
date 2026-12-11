@@ -420,6 +420,97 @@ fn account_remove(
     accounts.remove(&platform);
 }
 
+/// 账号密码登录：光鸭（access_token）/ 蓝奏（cookie）/ 迅雷（密码，可能需要短信验证）。
+#[tauri::command]
+async fn account_password_login(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    account: String,
+    password: String,
+) -> Result<serde_json::Value, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let save = |credential: String| {
+        let acc = yunx_core::accounts::Account {
+            id: format!("{}-{}", platform.to_lowercase(), now),
+            platform: platform.to_lowercase(),
+            nickname: account.clone(),
+            cookie: credential,
+            access_token: String::new(),
+            updated_at: now,
+        };
+        accounts.set(acc);
+    };
+    match platform.to_lowercase().as_str() {
+        "guangya" => {
+            let token = yunx_core::pan_guangya::sign_in(&account, &password)
+                .await
+                .map_err(|e| e.to_string())?;
+            save(token);
+            Ok(serde_json::json!({ "status": "done" }))
+        }
+        "lanzou" => {
+            let cookie = yunx_core::pan_lanzou::login(&account, &password)
+                .await
+                .map_err(|e| e.to_string())?;
+            save(cookie);
+            Ok(serde_json::json!({ "status": "done" }))
+        }
+        "xunlei" => {
+            match yunx_core::pan_xunlei::login_with_password(&account, &password)
+                .await
+                .map_err(|e| e.to_string())?
+            {
+                yunx_core::pan_xunlei::XunleiLoginOutcome::Success(cred) => {
+                    save(cred);
+                    Ok(serde_json::json!({ "status": "done" }))
+                }
+                yunx_core::pan_xunlei::XunleiLoginOutcome::NeedSms {
+                    credit_key,
+                    token,
+                    mobile,
+                } => Ok(serde_json::json!({
+                    "status": "need_sms",
+                    "creditKey": credit_key,
+                    "token": token,
+                    "mobile": if mobile.is_empty() { account.clone() } else { mobile },
+                })),
+            }
+        }
+        other => Err(format!("{other} 不支持账号密码登录")),
+    }
+}
+
+/// 迅雷短信验证登录（第二步）。
+#[tauri::command]
+async fn account_sms_login(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    platform: String,
+    mobile: String,
+    sms_code: String,
+    credit_key: String,
+    token: String,
+) -> Result<(), String> {
+    let cred = yunx_core::pan_xunlei::login_with_sms(&mobile, &sms_code, &credit_key, &token)
+        .await
+        .map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    accounts.set(yunx_core::accounts::Account {
+        id: format!("{}-{}", platform.to_lowercase(), now),
+        platform: platform.to_lowercase(),
+        nickname: mobile,
+        cookie: cred,
+        access_token: String::new(),
+        updated_at: now,
+    });
+    Ok(())
+}
+
 #[tauri::command]
 fn account_save(
     accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
@@ -1029,6 +1120,8 @@ fn main() {
             accounts_list,
             account_active,
             account_set,
+            account_password_login,
+            account_sms_login,
             account_remove,
             account_save,
             login_start,

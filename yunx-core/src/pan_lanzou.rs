@@ -2846,6 +2846,242 @@ pub async fn find_file_in_dir(cookie: &str, dir_fid: &str, name: &str) -> Result
     Ok(None)
 }
 
+// ---------- 账号密码登录（文档 §1.2，Kotlin `LanzouApi.login`） ----------
+//
+// 蓝奏云自己的网页登录走官网 accounts.woozooo.com（不是分享页的 pan.lanzoui.com）：
+// 1) POST /accounts.php 表单（task=uselogin / username / password / ref=pc.woozooo.com）；
+// 2) 无挑战 Cookie 时服务端返回 JS 人机校验页（40 位十六进制 arg1 + acw_sc__v2），
+//    本地按公开置换算法算出 Cookie 后重放登录请求（最多 4 次）；
+// 3) 成功响应 `{zt:'1', msgs:<中转鉴权 URL>}` → GET msgs（带 Cookie、跟随跳转）下发登录 Cookie，
+//    再访问一次文件页固定 PHPSESSID（vei 与该会话绑定，后续 doupload 需同一会话）；
+// 4) 汇总 pc.woozooo.com 域的 Cookie 串返回（等价网页登录后的 ylogin + phpdisk_info）。
+//
+// 与 Kotlin 的差异只在 HTTP 层：OkHttp 的 CookieJar 会自动跟随跳转并**逐跳**保存 Set-Cookie，
+// 而 reqwest 未启用 `cookies` 特性；若用自带跳转的 client 会丢掉 302 响应里的 Set-Cookie
+// （登录任务态正是靠它下发），所以这里手动跟随跳转并在每一跳收 Cookie，语义与 OkHttp 一致。
+
+/// 官网登录页（文档 §1.2）
+const ACCOUNTS_URL: &str = "https://accounts.woozooo.com/accounts.php";
+const ACCOUNTS_ORIGIN: &str = "https://accounts.woozooo.com";
+const ACCOUNTS_HOST: &str = "accounts.woozooo.com";
+/// 登录成功后下发的 Cookie 在 pc.woozooo.com 域（ylogin / phpdisk_info）
+const LOGIN_COOKIE_HOST: &str = "pc.woozooo.com";
+/// 登录表单 task / ref 参数（文档 §1.2）
+const LOGIN_TASK: &str = "uselogin";
+const LOGIN_REF: &str = "pc.woozooo.com";
+/// 登录页 Referer（含 ref 参数，Kotlin 同款）
+const ACCOUNTS_LOGIN_REFERER: &str =
+    "https://accounts.woozooo.com/accounts.php?action=login&ref=pc.woozooo.com";
+/// 人机校验重试上限（对齐 Kotlin：attempt < 4，即最多 4 次重放）
+const LOGIN_CHALLENGE_MAX_RETRIES: usize = 4;
+/// 登录跳转跟随上限（OkHttp 默认 20 跳）
+const LOGIN_MAX_REDIRECTS: usize = 20;
+
+/// 登录 POST 的固定请求头（Kotlin 在登录客户端上单独设置）。
+const LOGIN_REQUEST_HEADERS: [(&str, &str); 5] = [
+    ("User-Agent", WEB_UA),
+    ("Origin", ACCOUNTS_ORIGIN),
+    ("Referer", ACCOUNTS_LOGIN_REFERER),
+    ("X-Requested-With", "XMLHttpRequest"),
+    ("Accept", "application/json, text/javascript, */*; q=0.01"),
+];
+
+/// 登录专用请求：手动跟随跳转，并在**每一跳**把 Set-Cookie 收进 Cookie 罐。
+///
+/// 语义对齐 OkHttp `followRedirects(true)` + `CookieJar`：
+/// - 每个请求按「当前 URL 的 host」取 Cookie 罐里的 Cookie；
+/// - 301/302/303 后续请求改 GET（POST 的 body 不再发送），307/308 保留方法与 body；
+/// - 最多跟随 20 跳；最终返回最后一跳的响应体文本。
+async fn login_send(
+    web: &Web,
+    method: reqwest::Method,
+    url: &str,
+    headers: &[(&str, &str)],
+    form: Option<&[(&str, &str)]>,
+) -> Result<String> {
+    let mut current_url = url.to_string();
+    let mut current_method = method;
+    let mut current_form = form;
+    for _ in 0..LOGIN_MAX_REDIRECTS {
+        let host = host_of(&current_url);
+        let cookie = web.merged_cookie(&host, None);
+        let mut request = if current_method == reqwest::Method::POST {
+            web.raw.post(&current_url)
+        } else {
+            web.raw.get(&current_url)
+        };
+        for (key, value) in headers {
+            request = request.header(*key, *value);
+        }
+        if !cookie.is_empty() {
+            request = request.header("Cookie", cookie);
+        }
+        if let Some(fields) = current_form {
+            request = request
+                .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                .body(form_body(fields));
+        }
+        let response = request
+            .send()
+            .await
+            .context("蓝奏云登录请求失败，请检查网络")?;
+        web.store_set_cookies(&response);
+        let status = response.status();
+        let location = header_value(&response, LOCATION);
+        if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+            // 消费响应体，及时释放连接
+            let _ = response.bytes().await;
+            if location.trim().is_empty() {
+                bail!("蓝奏云登录跳转异常，请稍后重试");
+            }
+            current_url = absolutize(&current_url, location.trim());
+            if matches!(status.as_u16(), 301 | 302 | 303) {
+                current_method = reqwest::Method::GET;
+                current_form = None;
+            }
+            continue;
+        }
+        return Ok(response_text(response).await);
+    }
+    bail!("蓝奏云登录跳转次数过多，请稍后重试")
+}
+
+/// 从人机校验页取 `arg1`（40 位十六进制）。
+/// 对齐 Kotlin `Regex("arg1\\s*=\\s*'([0-9A-Fa-f]{40})'")`：变量名边界 + 单引号包裹。
+fn login_arg1(body: &str) -> Option<String> {
+    let mut from = 0usize;
+    while let Some(relative) = body[from..].find("arg1") {
+        let position = from + relative;
+        let boundary_ok = match body.get(..position).and_then(|text| text.chars().next_back()) {
+            Some(character) => {
+                !(character.is_ascii_alphanumeric() || character == '_' || character == '$')
+            }
+            None => true,
+        };
+        if boundary_ok {
+            if let Some(rest) = body.get(position + "arg1".len()..) {
+                let rest = rest.trim_start();
+                if let Some(rest) = rest.strip_prefix('=') {
+                    let rest = rest.trim_start();
+                    if let Some(rest) = rest.strip_prefix('\'') {
+                        let value: String = rest.chars().take(40).collect();
+                        let quote_follows = rest
+                            .get(value.len()..)
+                            .map(|after| after.starts_with('\''))
+                            .unwrap_or(false);
+                        if value.len() == 40
+                            && quote_follows
+                            && value.chars().all(|character| character.is_ascii_hexdigit())
+                        {
+                            return Some(value);
+                        }
+                    }
+                }
+            }
+        }
+        from = position + "arg1".len();
+    }
+    None
+}
+
+/// 蓝奏账号密码登录，成功返回可用的 Cookie 串。
+///
+/// 官网 accounts.woozooo.com 表单登录（对齐 Kotlin `LanzouApi.login`）：
+/// POST accounts.php →（人机校验页则本地算 acw_sc__v2 后重试）→ 校验 `zt` →
+/// GET 中转鉴权地址 + 文件页固定会话 → 返回 `ylogin=..; ylogins=..; uag=..; phpdisk_info=..`。
+/// 失败返回服务端文案（如「密码错误」「用户名不正确」）。
+pub async fn login(account: &str, password: &str) -> anyhow::Result<String> {
+    let name = account.trim();
+    if name.is_empty() || password.is_empty() {
+        bail!("请输入蓝奏云账号和密码");
+    }
+    let web = Web::new()?;
+    let form_fields: [(&str, &str); 4] = [
+        ("task", LOGIN_TASK),
+        ("username", name),
+        ("password", password),
+        ("ref", LOGIN_REF),
+    ];
+    let mut body = login_send(
+        &web,
+        reqwest::Method::POST,
+        ACCOUNTS_URL,
+        &LOGIN_REQUEST_HEADERS,
+        Some(form_fields.as_slice()),
+    )
+    .await?;
+    // 人机校验页（含 arg1= 且没有 zt 字段）时算 acw_sc__v2 Cookie 后重放，最多 4 次（Kotlin 同款）
+    let mut attempt = 0usize;
+    while attempt < LOGIN_CHALLENGE_MAX_RETRIES
+        && body.contains("arg1=")
+        && !body.contains("\"zt\"")
+    {
+        let Some(arg1) = login_arg1(&body) else {
+            break;
+        };
+        web.set_cookie(ACCOUNTS_HOST, "acw_sc__v2", &acw_sc_v2(&arg1));
+        body = login_send(
+            &web,
+            reqwest::Method::POST,
+            ACCOUNTS_URL,
+            &LOGIN_REQUEST_HEADERS,
+            Some(form_fields.as_slice()),
+        )
+        .await?;
+        attempt += 1;
+    }
+    // 不是 JSON 对象（仍是校验页 / 网关错误页）按 Kotlin JSONObject 构造失败处理
+    let json: Value = match serde_json::from_str::<Value>(body.trim()) {
+        Ok(json) if json.is_object() => json,
+        _ => bail!("蓝奏云登录失败，请稍后重试"),
+    };
+    if as_text(&json, "zt") != "1" {
+        let message = as_text(&json, "msgs");
+        if message.trim().is_empty() {
+            bail!("蓝奏云登录失败，请检查账号密码");
+        }
+        bail!("{message}");
+    }
+    let relay = as_text(&json, "msgs");
+    if !relay.trim().is_empty() {
+        // 中转鉴权地址：跟随跳转以接收登录 Cookie（Kotlin runCatching，失败不致命，后面统一校验凭据）
+        let relay_url = if relay.starts_with("http://") || relay.starts_with("https://") {
+            relay.trim().to_string()
+        } else {
+            format!("{ACCOUNTS_ORIGIN}/{}", relay.trim().trim_start_matches('/'))
+        };
+        let relay_headers: [(&str, &str); 2] = [
+            ("User-Agent", WEB_UA),
+            ("Referer", "https://accounts.woozooo.com/"),
+        ];
+        let _ = login_send(
+            &web,
+            reqwest::Method::GET,
+            &relay_url,
+            &relay_headers,
+            None,
+        )
+        .await;
+        // 再访问一次文件页：获取/固定 PHPSESSID（vei 与该会话绑定，后续 doupload 需同一会话）
+        let mydisk_headers: [(&str, &str); 2] =
+            [("User-Agent", WEB_UA), ("Referer", MYDISK_URL)];
+        let _ = login_send(
+            &web,
+            reqwest::Method::GET,
+            MYDISK_FILES_URL,
+            &mydisk_headers,
+            None,
+        )
+        .await;
+    }
+    // 汇总 pc.woozooo.com 域下全部 Cookie（含 PHPSESSID），与网页登录得到的 Cookie 串等价
+    let cookie = web.merged_cookie(LOGIN_COOKIE_HOST, None);
+    if !cookie.contains("ylogin") || !cookie.contains("phpdisk_info") {
+        bail!("蓝奏云登录未获取到有效凭据，请重试");
+    }
+    Ok(cookie)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3147,4 +3383,21 @@ mod tests {
         assert_eq!(normalize_dir_fid("d:12345"), "12345");
         assert_eq!(normalize_dir_fid("12345"), "12345");
     }
+
+    #[test]
+    fn login_arg1_parses_challenge_page() {
+        // 真实挑战页片段：var arg1='40 位十六进制';
+        let page = "var arg1='4E6B81E6946A1F51A2C10CFB24EC1389C0BB8B74';var arg2='x';";
+        assert_eq!(
+            login_arg1(page).as_deref(),
+            Some("4E6B81E6946A1F51A2C10CFB24EC1389C0BB8B74")
+        );
+        // Kotlin 正则只认单引号
+        assert!(login_arg1("var arg1=\"4E6B81E6946A1F51A2C10CFB24EC1389C0BB8B74\";").is_none());
+        // 长度不是 40 / 非十六进制 / 页面里没有 arg1
+        assert!(login_arg1("var arg1='1234';").is_none());
+        assert!(login_arg1("var arg1='ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ';").is_none());
+        assert!(login_arg1("<html>ok</html>").is_none());
+    }
+
 }

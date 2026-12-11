@@ -160,8 +160,9 @@ const ACCOUNTS = (() => {
   async function openPlatform(platform) {
     view.menuOpen = null;
     if (!platform.logged_in) {
-      // 未登录：先弹登录窗口
-      await startLogin(platform.id);
+      // 未登录：网页登录平台弹内嵌登录，其余走账号密码登录
+      if (supportsWebLogin(platform.id)) await startLogin(platform.id, true);
+      else await startPasswordLogin(platform);
       return;
     }
     view.mode = 'browse';
@@ -240,6 +241,119 @@ const ACCOUNTS = (() => {
     } catch (err) {
       toast('重命名失败：' + errText(err), 'error', 4000);
     }
+  }
+
+  /** 支持网页登录的平台（其余如光鸭/蓝奏用账号密码登录） */
+  const WEB_LOGIN_PLATFORMS = ['quark', 'uc', 'baidu', 'c139', 'pan123', 'pan115', 'pan189'];
+  function supportsWebLogin(id) {
+    return WEB_LOGIN_PLATFORMS.includes(String(id).toLowerCase());
+  }
+
+  /** 账号密码登录对话框（光鸭/蓝奏/迅雷；迅雷支持短信二次验证） */
+  function passwordLoginDialog(platform) {
+    return new Promise((resolve) => {
+      const overlay = el('div', 'dialog-overlay');
+      const box = el('div', 'dialog');
+      box.append(el('div', 'dialog-title', (platform.label || platform.id) + ' 账号登录'));
+      const body = el('div', 'dialog-body stack');
+      const acc = el('input', 'input');
+      acc.placeholder = '账号 / 手机号';
+      const pwd = el('input', 'input');
+      pwd.type = 'password';
+      pwd.placeholder = '密码';
+      const smsRow = el('div', 'stack');
+      smsRow.hidden = true;
+      const smsHint = el('div', 'hint', '需要短信验证：验证码已发送到上方手机号');
+      const smsInput = el('input', 'input');
+      smsInput.placeholder = '短信验证码';
+      smsRow.append(smsHint, smsInput);
+      const err = el('div', 'err');
+      err.hidden = true;
+      body.append(acc, pwd, smsRow, err);
+      box.append(body);
+      const actions = el('div', 'dialog-actions');
+      const cancel = button('取消', 'btn btn-ghost', () => {
+        overlay.remove();
+        resolve(false);
+      });
+      let pendingSms = null; // { creditKey, token, mobile }
+      const ok = button('登录', 'btn', async () => {
+        err.hidden = true;
+        ok.disabled = true;
+        ok.textContent = '登录中…';
+        try {
+          if (!pendingSms) {
+            const account = acc.value.trim();
+            const password = pwd.value;
+            if (!account || !password) {
+              err.hidden = false;
+              err.textContent = '请输入账号和密码';
+              ok.disabled = false;
+              ok.textContent = '登录';
+              return;
+            }
+            const result = await invoke('account_password_login', {
+              platform: platform.id,
+              account,
+              password,
+            });
+            if (result && result.status === 'need_sms') {
+              pendingSms = {
+                creditKey: String(result.creditKey || ''),
+                token: String(result.token || ''),
+                mobile: String(result.mobile || account),
+              };
+              smsRow.hidden = false;
+              smsHint.textContent = '需要短信验证：验证码已发送到 ' + pendingSms.mobile;
+              smsInput.focus();
+              ok.disabled = false;
+              ok.textContent = '验证并登录';
+              return;
+            }
+            overlay.remove();
+            toast((platform.label || platform.id) + ' 登录成功', 'success');
+            resolve(true);
+            return;
+          }
+          const code = smsInput.value.trim();
+          if (!code) {
+            err.hidden = false;
+            err.textContent = '请输入短信验证码';
+            ok.disabled = false;
+            ok.textContent = '验证并登录';
+            return;
+          }
+          await invoke('account_sms_login', {
+            platform: platform.id,
+            mobile: pendingSms.mobile,
+            smsCode: code,
+            creditKey: pendingSms.creditKey,
+            token: pendingSms.token,
+          });
+          overlay.remove();
+          toast((platform.label || platform.id) + ' 登录成功', 'success');
+          resolve(true);
+        } catch (e) {
+          err.hidden = false;
+          err.textContent = errText(e);
+          ok.disabled = false;
+          ok.textContent = pendingSms ? '验证并登录' : '重试';
+        }
+      });
+      actions.append(cancel, ok);
+      box.append(actions);
+      overlay.append(box);
+      document.body.append(overlay);
+      acc.focus();
+      acc.addEventListener('keydown', (e) => { if (e.key === 'Enter') pwd.focus(); });
+      pwd.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok.click(); });
+      smsInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') ok.click(); });
+    });
+  }
+
+  async function startPasswordLogin(platform) {
+    const ok = await passwordLoginDialog(platform);
+    if (ok) await loadPlatforms();
   }
 
   /* ---------------- 网页登录 ---------------- */
@@ -434,9 +548,11 @@ const ACCOUNTS = (() => {
         if (pendingLogin && pendingLogin.platform === platform.id) {
           menu.append(button('取消登录', 'dropdown-item', () => cancelLogin()));
         } else {
-          menu.append(button(platform.logged_in ? '重新登录' : '网页登录', 'dropdown-item', () => {
+          const webLogin = supportsWebLogin(platform.id);
+          menu.append(button(platform.logged_in ? '重新登录' : (webLogin ? '网页登录' : '账号登录'), 'dropdown-item', () => {
             view.menuOpen = null;
-            startLogin(platform.id, false);
+            if (webLogin) startLogin(platform.id, false);
+            else startPasswordLogin(platform);
           }));
           if (platform.logged_in) {
             menu.append(button('删除账号', 'dropdown-item danger', () => {

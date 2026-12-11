@@ -19,8 +19,17 @@
 //!   本模块 `share_download_link` 按同一流程实现；`save_share` 返回的是转存后的**新文件 id**
 //!   （迅雷 restore 同步返回 `params.trace_file_ids` 映射，不是异步 task_id）。
 //!
-//! 未移植（保持模块只做「解析 + 下载」）：密码 / 短信 / 网页登录、refresh_token 自动续期
-//! （登录态过期需要调用方重新登录）、上传、创建分享、改名 / 移动。
+//! 登录族已移植「账号密码 + 短信验证」两步（[`login_with_password`] / [`login_with_sms`]）：
+//! `v3/login` 返回 review_panel 时自动调 `v3/sendsms` 发验证码，`v3/smslogin` 成功后
+//! `captcha/init` → `signin/token` 换 access_token；产出的凭证串就是上面的形态 3
+//! （`access_token=…; device_id=…`），可直接交给本模块其它函数的 `cookie` 参数。
+//!
+//! 仍未移植：网页登录（webToken 通道）、refresh_token 自动续期（登录态过期需调用方重新登录）、
+//! 上传、创建分享、改名 / 移动。
+//!
+//! 设备指纹：登录请求体里的 `peerID` / `devicesign` 用 XunleiConstants 的官方抓包兜底指纹
+//! （与模块既有的 FALLBACK_DEVICE_ID 配套），未移植 Kotlin `XunleiDeviceFingerprint` 的
+//! 随机生成 + 持久化（所有安装共用同一设备指纹；同一台机器行为稳定，首次短信验证后算「可信设备」）。
 
 use anyhow::{bail, Context, Result};
 use md5::{Digest, Md5};
@@ -70,6 +79,43 @@ const WEB_SIGN_HOST: &str = "pan.xunlei.com";
 
 /// 设备 ID 兜底值（XunleiConstants.DEVICE_ID；裸 token / 未提供设备号时用）
 const FALLBACK_DEVICE_ID: &str = "78a70629a2b17d0b4302317ffa94807a";
+
+// ---------- 登录端点 / 登录请求常量（对齐 XunleiConstants 与 XunleiApi 登录族） ----------
+
+/// 账号密码登录（xluser 会话）
+const LOGIN_URL: &str = "https://xluser-ssl.xunlei.com/xluser.core.login/v3/login";
+
+/// 发送短信验证码
+const SEND_SMS_URL: &str = "https://xluser-ssl.xunlei.com/xluser.core.login/v3/sendsms";
+
+/// 短信验证码登录
+const SMS_LOGIN_URL: &str = "https://xluser-ssl.xunlei.com/xluser.core.login/v3/smslogin";
+
+/// 用 v3/smslogin 返回的 sessionID 换 access_token（官方抓包 POST /v1/auth/signin/token）
+const TOKEN_URL: &str = "https://xluser-ssl.xunlei.com/v1/auth/signin/token";
+
+/// App 端 OAuth secret（signin/token 换 token 用，XunleiConstants.APP_CLIENT_SECRET）
+const APP_CLIENT_SECRET: &str = "Xp6vsy4tN9toTVdMSpomVdXpRmES";
+
+/// 账号密码登录的 SDK UA（官方抓包 v3/login 请求头）
+const LOGIN_UA_PASSWORD: &str = "android-ok-http-client/xl-acc-sdk/version-5.1.3.513006";
+
+/// 短信相关接口的 SDK UA（官方抓包 v3/sendsms、v3/smslogin 请求头）
+const LOGIN_UA_SMS: &str = "android-ok-http-client/xl-acc-sdk/version-5.0.12.512000";
+
+/// 登录请求体里的 peerID（XunleiConstants.PEER_ID 官方抓包兜底值，与 FALLBACK_DEVICE_ID 配套）
+const FALLBACK_PEER_ID: &str = "92df4c42e0926ff55f1c605ebe4c3754";
+
+/// 登录请求体里的 devicesign（XunleiConstants.DEVICE_SIGN，§8 公式针对 FALLBACK_DEVICE_ID 的结果）
+const FALLBACK_DEVICE_SIGN: &str =
+    "div101.78a70629a2b17d0b4302317ffa94807a31491e163e795b39e798ed33ae58858b";
+
+/// 换 token 前 captcha/init 的 action（Kotlin `initCaptcha` 默认值）
+const LOGIN_CAPTCHA_ACTION: &str = "POST:/auth/signin/token";
+
+/// 服务端给不出中文文案时的登录失败兜底提示
+const MESSAGE_ACCOUNT_OR_PASSWORD: &str = "账号或密码错误";
+const MESSAGE_SMS_CODE: &str = "短信验证码错误";
 
 /// App 通道 captcha 盐（10 个，顺序敏感；alist 源码确认，见 XunleiConstants.CAPTCHA_SALTS）
 const APP_CAPTCHA_SALTS: [&str; 10] = [
@@ -1191,6 +1237,432 @@ async fn batch_delete_files(session: &mut XunleiSession, ids: &[&str]) -> Result
     Ok(())
 }
 
+// ---------- 登录（账号密码 + 短信验证，对齐 Kotlin XunleiApi 登录族） ----------
+
+/// 密码登录结果。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum XunleiLoginOutcome {
+    /// 登录成功：可直接当 `cookie` 用的凭证串（形如 `access_token=...; device_id=...`）
+    Success(String),
+    /// 需要短信验证：`credit_key` / `token` 原样带回，前端提示输入验证码后再调 [`login_with_sms`]
+    NeedSms {
+        credit_key: String,
+        token: String,
+        mobile: String,
+    },
+}
+
+/// 步 1：账号密码登录（内部先做 captcha 初始化，按 Kotlin 逻辑）。
+///
+/// 流程对齐 Kotlin `XunleiApi.loginWithPassword` 与 `XunleiAccountViewModel.login`：
+/// 1. `v3/login`（sdk UA；按官方抓包**不填** creditkey / captcha）；
+/// 2. 直接登录成功 → `captcha/init` 拿 captcha_token → `signin/token` 换 access_token
+///    （即 `XunleiAccountRepository.finishLogin`），返回 [`XunleiLoginOutcome::Success`]；
+/// 3. 返回 `review_panel`（新设备首次登录必然触发）→ 调 `v3/sendsms` 发出短信验证码，
+///    返回 [`XunleiLoginOutcome::NeedSms`]（Kotlin 由 UI 另调 `sendSms`；Rust 接口只有两步，
+///    这里合并为自动发码，否则验证码永远不会发到手机上）。
+///
+/// 已知差异：Kotlin ViewModel 在 `reviewurl` 自带 creditkey 时不再发码；本实现统一以
+/// `sendsms` 返回的 creditkey/token 为准（`smslogin` 要的就是这一对），保证调用方提示输入
+/// 验证码时手机上确实收到了短信。
+pub async fn login_with_password(account: &str, password: &str) -> Result<XunleiLoginOutcome> {
+    let account = account.trim();
+    // 密码不 trim：首尾空格可能是密码的一部分（Kotlin ViewModel 同样只 trim 用户名）
+    if account.is_empty() || password.is_empty() {
+        bail!("请填写迅雷账号与密码");
+    }
+    let http = client()?;
+    let (status, json) = post_login_json(
+        &http,
+        LOGIN_URL,
+        LOGIN_UA_PASSWORD,
+        &password_login_body(account, password),
+    )
+    .await?;
+    let step = parse_login_response(&json);
+    if step.success {
+        if step.session_id.is_empty() {
+            bail!("迅雷登录失败：接口没有返回会话 ID");
+        }
+        let access_token = finish_login(&http, account, &step.user_id, &step.session_id).await?;
+        return Ok(XunleiLoginOutcome::Success(credential_cookie(
+            &access_token,
+        )));
+    }
+    if step.need_sms {
+        let challenge = send_sms_code(&http, account).await?;
+        return Ok(XunleiLoginOutcome::NeedSms {
+            credit_key: challenge.credit_key,
+            token: challenge.token,
+            mobile: account.to_string(),
+        });
+    }
+    bail!("{}", login_failure_message(&step, status));
+}
+
+/// 步 2：短信验证码登录（输入手机验证码后调用），返回可直接当 `cookie` 用的凭证串。
+///
+/// 流程对齐 Kotlin `XunleiApi.smsLogin` → `initCaptcha` → `exchangeToken`
+/// （`XunleiAccountRepository.loginWithSms`）：`credit_key` / `sms_token` 必须用
+/// [`login_with_password`] 返回的那一对，`mobile` 传同一账号。
+pub async fn login_with_sms(
+    mobile: &str,
+    sms_code: &str,
+    credit_key: &str,
+    sms_token: &str,
+) -> Result<String> {
+    let mobile = mobile.trim();
+    let sms_code = sms_code.trim();
+    if mobile.is_empty() || sms_code.is_empty() {
+        bail!("请填写手机号与短信验证码");
+    }
+    let http = client()?;
+    let (status, json) = post_login_json(
+        &http,
+        SMS_LOGIN_URL,
+        LOGIN_UA_SMS,
+        &sms_login_body(mobile, sms_code, credit_key.trim(), sms_token.trim()),
+    )
+    .await?;
+    let step = parse_login_response(&json);
+    if !step.success {
+        bail!("{}", sms_failure_message(&step, status));
+    }
+    if step.session_id.is_empty() {
+        bail!("{}", MESSAGE_SMS_CODE);
+    }
+    let access_token = finish_login(&http, mobile, &step.user_id, &step.session_id).await?;
+    Ok(credential_cookie(&access_token))
+}
+
+/// 登录响应（v3/login / v3/smslogin）解析结果，对齐 Kotlin `parseLoginResponse`。
+///
+/// 只保留本接口用得到的字段：昵称 / loginKey / reviewurl 对「返回凭证串 / 短信两步」没有用处。
+#[derive(Debug, Default)]
+struct LoginStep {
+    /// `errorCode == "0"` 或 `error == "success"`
+    success: bool,
+    /// `error == "review_panel"` / `errorCode == "1007"` / 带 verifyType
+    need_sms: bool,
+    /// 换 token 用的 sessionID（signin_token）
+    session_id: String,
+    /// 用户 ID（captcha/init 的 meta 需要，空值会拿到降级 captcha_token）
+    user_id: String,
+    /// 服务端错误文案（errorDesc / error_description）
+    message: String,
+}
+
+/// 对齐 Kotlin `parseLoginResponse`：
+/// - `errorCode == "0"` 或 `error == "success"` → 成功；
+/// - 否则 `error == "review_panel"`、`errorCode == "1007"` 或带 `verifyType` → 需要短信验证。
+fn parse_login_response(json: &Value) -> LoginStep {
+    let error_code = pick_str(json, &["errorCode", "error_code"]);
+    let error = pick_str(json, &["error"]);
+    let success = error_code == "0" || error == "success";
+    // verifyType 非空即代表走验证（Kotlin 里 MEA 是常见值，但不止这一种）
+    let verify_type = pick_str(json, &["verifyType", "verify_type"]);
+    let need_sms = !success
+        && (error == "review_panel"
+            || error_code == "1007"
+            || verify_type == "MEA"
+            || !verify_type.is_empty());
+    LoginStep {
+        success,
+        need_sms,
+        session_id: pick_str(json, &["sessionID", "sessionId", "session_id"]),
+        user_id: pick_str(json, &["userID", "userId", "user_id"]),
+        message: pick_str(
+            json,
+            &["errorDesc", "error_description", "errorDescription"],
+        ),
+    }
+}
+
+/// 登录成功后换 access_token：`captcha/init`（App 通道 10 层盐签名）→ `signin/token`。
+///
+/// 对齐 Kotlin `XunleiAccountRepository.finishLogin` / `loginWithSms`：captcha 初始化失败
+/// 不阻断（Kotlin `?: ""`），换 token 失败才报错。`user_id` 传登录响应里的 userID ——
+/// captcha/init 的 meta 缺它会拿到降级 token，`signin/token` 会被拒
+/// （Kotlin 桌面版 `initCaptcha` 的 `userId` 参数就是为此加的）。
+async fn finish_login(
+    http: &reqwest::Client,
+    username: &str,
+    user_id: &str,
+    session_id: &str,
+) -> Result<String> {
+    let captcha_token = init_login_captcha(http, username, user_id)
+        .await
+        .unwrap_or_default();
+    exchange_login_token(http, session_id, &captcha_token).await
+}
+
+/// captcha/init（App 通道）：10 层盐签名换 captcha_token，失败返回 `None`（对齐 Kotlin runCatching）。
+async fn init_login_captcha(
+    http: &reqwest::Client,
+    username: &str,
+    user_id: &str,
+) -> Option<String> {
+    let timestamp = now_millis().to_string();
+    let sign = app_captcha_sign(FALLBACK_DEVICE_ID, &timestamp);
+    let body = json!({
+        "action": LOGIN_CAPTCHA_ACTION,
+        "captcha_token": "",
+        "client_id": APP_CLIENT_ID,
+        "device_id": FALLBACK_DEVICE_ID,
+        "meta": {
+            "username": username,
+            "client_version": APP_CLIENT_VERSION,
+            "package_name": APP_PACKAGE_NAME,
+            "timestamp": timestamp,
+            "captcha_sign": sign,
+            "user_id": user_id,
+        },
+        "redirect_uri": "xlaccsdk01://xunlei.com/callback?state=harbor",
+    });
+    let response = http
+        .post(CAPTCHA_INIT_URL)
+        .header("User-Agent", APP_UA)
+        .header("Accept", "application/json;charset=UTF-8")
+        .header("Content-Type", "application/json")
+        .header("X-Client-Id", APP_CLIENT_ID)
+        .header("X-Device-Id", FALLBACK_DEVICE_ID)
+        .header("X-Client-Version", APP_CLIENT_VERSION)
+        .body(serde_json::to_string(&body).ok()?)
+        .send()
+        .await
+        .ok()?;
+    let text = response.text().await.ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    let token = pick_str(&json, &["captcha_token"]);
+    if token.is_empty() {
+        None
+    } else {
+        Some(token)
+    }
+}
+
+/// `POST /v1/auth/signin/token`：用 v3/smslogin（或 v3/login）返回的 sessionID 换 access_token。
+async fn exchange_login_token(
+    http: &reqwest::Client,
+    session_id: &str,
+    captcha_token: &str,
+) -> Result<String> {
+    let body = json!({
+        "client_id": APP_CLIENT_ID,
+        "client_secret": APP_CLIENT_SECRET,
+        "provider": "access_end_point_token",
+        "signin_token": session_id,
+    });
+    let mut request = http
+        .post(TOKEN_URL)
+        .header("User-Agent", APP_UA)
+        .header("Accept", "application/json;charset=UTF-8")
+        .header("Content-Type", "application/json")
+        .header("X-Client-Id", APP_CLIENT_ID)
+        .header("X-Device-Id", FALLBACK_DEVICE_ID)
+        .header("X-Client-Version", APP_CLIENT_VERSION);
+    if !captcha_token.is_empty() {
+        request = request.header("X-Captcha-Token", captcha_token);
+    }
+    let response = request
+        .body(serde_json::to_string(&body)?)
+        .send()
+        .await
+        .context("迅雷换取访问令牌请求发送失败")?;
+    let status = response.status().as_u16();
+    let text = response
+        .text()
+        .await
+        .context("迅雷换取访问令牌响应读取失败")?;
+    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let access_token = pick_str(&json, &["access_token", "accessToken"]);
+    if !access_token.is_empty() {
+        return Ok(access_token);
+    }
+    if !(200..300).contains(&status) {
+        bail!("换取访问令牌失败（HTTP {status}），请稍后重试");
+    }
+    let message = pick_str(&json, &["error_description", "message", "error"]);
+    if message.chars().any(|c| !c.is_ascii()) {
+        bail!("换取访问令牌失败：{message}");
+    }
+    bail!("换取访问令牌失败，请重试")
+}
+
+/// `v3/sendsms` 结果（对齐 Kotlin `sendSms` 返回的 smsCreditKey / smsToken）。
+struct SmsChallenge {
+    credit_key: String,
+    token: String,
+}
+
+/// 发送短信验证码：拿到 creditkey 才算成功（Android ViewModel 同款判定），否则按失败处理。
+async fn send_sms_code(http: &reqwest::Client, mobile: &str) -> Result<SmsChallenge> {
+    let (status, json) =
+        post_login_json(http, SEND_SMS_URL, LOGIN_UA_SMS, &send_sms_body(mobile)).await?;
+    let challenge = SmsChallenge {
+        credit_key: pick_str(&json, &["creditkey", "creditKey"]),
+        token: pick_str(&json, &["token"]),
+    };
+    if !challenge.credit_key.is_empty() {
+        return Ok(challenge);
+    }
+    if !(200..300).contains(&status) {
+        bail!("短信验证码发送失败（HTTP {status}），请稍后重试");
+    }
+    let message = pick_str(&json, &["errorDesc", "error_description"]);
+    if message.chars().any(|c| !c.is_ascii()) {
+        bail!("短信验证码发送失败：{message}");
+    }
+    bail!("短信验证码发送失败，请稍后重试")
+}
+
+/// 登录类 POST：Kotlin 只看响应体、不看 HTTP 状态；这里把状态码带回去只为把错误提示说清楚。
+async fn post_login_json(
+    http: &reqwest::Client,
+    url: &str,
+    user_agent: &str,
+    body: &Value,
+) -> Result<(u16, Value)> {
+    let payload = serde_json::to_string(body)?;
+    let response = http
+        .post(url)
+        .header("User-Agent", user_agent)
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .await
+        .context("迅雷登录请求发送失败")?;
+    let status = response.status().as_u16();
+    let text = response.text().await.context("迅雷登录响应读取失败")?;
+    // Kotlin 是 `resp.body?.string() ?: "{}"`：空响应体按空对象处理
+    if text.trim().is_empty() {
+        return Ok((status, json!({})));
+    }
+    let json: Value = serde_json::from_str(&text)
+        .with_context(|| format!("迅雷登录响应解析失败（HTTP {status}）"))?;
+    Ok((status, json))
+}
+
+/// 登录请求公共体（对齐 Kotlin `baseLoginBody`）。
+///
+/// Kotlin 的 `deviceId` 形参在 v3 登录系请求体里并没有用到（设备身份靠 peerID/devicesign，
+/// 设备 ID 只出现在 captcha/init 与 signin/token 的请求头），所以这里不接收设备 ID。
+fn base_login_body(client_version: &str, sdk_version: &str, credit_key: &str) -> Value {
+    json!({
+        "protocolVersion": "301",
+        "sequenceNo": random_sequence_no(),
+        "platformVersion": "10",
+        "isCompressed": "0",
+        "appid": "40",
+        "clientVersion": client_version,
+        "peerID": FALLBACK_PEER_ID,
+        "appName": "ANDROID-com.xunlei.downloadprovider",
+        "sdkVersion": sdk_version,
+        "devicesign": FALLBACK_DEVICE_SIGN,
+        "netWorkType": "WIFI",
+        "providerName": "NONE",
+        "deviceModel": "M2004J7AC",
+        "deviceName": "Xiaomi_M2004j7ac",
+        "OSVersion": "12",
+        "creditkey": credit_key,
+        "hl": "zh-CN",
+    })
+}
+
+/// 往登录公共体上补字段（Kotlin JSONObject.put 的等价写法）。
+fn with_fields(mut body: Value, fields: &[(&str, &str)]) -> Value {
+    if let Some(map) = body.as_object_mut() {
+        for (key, value) in fields {
+            map.insert((*key).to_string(), json!(value));
+        }
+    }
+    body
+}
+
+/// 账号密码登录请求体（对齐 Kotlin `loginWithPassword`：creditkey 为空、不填 captcha）。
+fn password_login_body(account: &str, password: &str) -> Value {
+    with_fields(
+        base_login_body("25.0.5.25", "513006", ""),
+        &[
+            ("userName", account),
+            ("passWord", password),
+            ("verifyKey", ""),
+            ("verifyCode", ""),
+            ("isMd5Pwd", "0"),
+        ],
+    )
+}
+
+/// 发送短信验证码请求体（对齐 Kotlin `sendSms`：creditkey 为空）。
+fn send_sms_body(mobile: &str) -> Value {
+    with_fields(
+        base_login_body(APP_CLIENT_VERSION, "231500", ""),
+        &[("mobile", mobile), ("register", "0")],
+    )
+}
+
+/// 短信验证码登录请求体（对齐 Kotlin `smsLogin`：body 带 creditkey / token）。
+fn sms_login_body(mobile: &str, sms_code: &str, credit_key: &str, sms_token: &str) -> Value {
+    with_fields(
+        base_login_body(APP_CLIENT_VERSION, "231500", credit_key),
+        &[
+            ("mobile", mobile),
+            ("smsCode", sms_code),
+            ("token", sms_token),
+            ("register", "0"),
+        ],
+    )
+}
+
+/// 登录成功的凭证串：本模块 `cookie` 参数的形态 3（`k=v; k=v`），可直接交给其它函数。
+fn credential_cookie(access_token: &str) -> String {
+    format!("access_token={access_token}; device_id={FALLBACK_DEVICE_ID}")
+}
+
+/// 密码登录失败提示：服务端中文文案优先（如「账号或密码错误」），英文 / 空文案统一成中文兜底。
+fn login_failure_message(step: &LoginStep, status: u16) -> String {
+    if !(200..300).contains(&status) {
+        return format!("迅雷登录服务暂时不可用（HTTP {status}），请稍后重试");
+    }
+    let message = step.message.trim();
+    if message.chars().any(|c| !c.is_ascii()) {
+        return message.to_string();
+    }
+    MESSAGE_ACCOUNT_OR_PASSWORD.to_string()
+}
+
+/// 短信验证码登录失败提示（同上：中文文案优先，否则「短信验证码错误」）。
+fn sms_failure_message(step: &LoginStep, status: u16) -> String {
+    if !(200..300).contains(&status) {
+        return format!("迅雷短信验证服务暂时不可用（HTTP {status}），请稍后重试");
+    }
+    let message = step.message.trim();
+    if message.chars().any(|c| !c.is_ascii()) {
+        return message.to_string();
+    }
+    MESSAGE_SMS_CODE.to_string()
+}
+
+/// 8 位随机序号（对齐 Kotlin `Random.nextLong(10_000_000, 99_999_999).toString()`）。
+///
+/// 不引入 rand crate：xorshift64 以时间戳 + 进程 id 播种（与 pan_guangya 的随机串同款做法）。
+fn random_sequence_no() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let mut state = STATE.load(Ordering::Relaxed);
+    if state == 0 {
+        state = now_millis() as u64 ^ ((std::process::id() as u64) << 32);
+        if state == 0 {
+            state = 0x9e37_79b9_7f4a_7c15;
+        }
+    }
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    STATE.store(state, Ordering::Relaxed);
+    (10_000_000 + state % 89_999_999).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1275,5 +1747,127 @@ mod tests {
         assert_eq!(cred.device_id, "dev9");
 
         assert!(XunleiCredential::parse("").access_token.is_empty());
+    }
+
+    #[test]
+    fn login_response_success() {
+        let step = parse_login_response(&json!({
+            "errorCode": "0",
+            "loginKey": "lk",
+            "sessionID": "sess-1",
+            "nickName": "迅雷用户",
+            "userID": "12345",
+        }));
+        assert!(step.success);
+        assert!(!step.need_sms);
+        assert_eq!(step.session_id, "sess-1");
+        assert_eq!(step.user_id, "12345");
+
+        // errorCode 是数字 0 时也算成功（等价 org.json optString 的行为）
+        let step = parse_login_response(&json!({ "errorCode": 0, "sessionID": "sess-2" }));
+        assert!(step.success);
+        assert_eq!(step.session_id, "sess-2");
+    }
+
+    #[test]
+    fn login_response_review_panel() {
+        let step = parse_login_response(&json!({
+            "error": "review_panel",
+            "errorCode": "1007",
+            "verifyType": "MEA",
+            "reviewurl": "https://xluser-ssl.xunlei.com/verify?creditkey=ck&token=tk",
+            "errorDesc": "请完成安全验证",
+        }));
+        assert!(!step.success);
+        assert!(step.need_sms);
+        assert_eq!(step.message, "请完成安全验证");
+
+        // 只带 verifyType（没有 review_panel / 1007）也要识别为需要短信验证
+        let step = parse_login_response(&json!({ "verifyType": "MEA" }));
+        assert!(step.need_sms);
+
+        // 明确的错误码不是 1007 且无 verifyType → 不需要短信验证
+        let step = parse_login_response(&json!({ "errorCode": "55", "error": "invalid_password" }));
+        assert!(!step.success);
+        assert!(!step.need_sms);
+    }
+
+    #[test]
+    fn login_failure_messages_are_chinese() {
+        // 服务端中文文案原样展示（如「账号或密码错误」）
+        let step = parse_login_response(&json!({
+            "error": "invalid_password",
+            "errorDesc": "账号或密码错误",
+        }));
+        assert_eq!(login_failure_message(&step, 200), "账号或密码错误");
+
+        // 空 / 英文文案统一兜底成中文
+        let step = parse_login_response(&json!({ "error": "invalid_password" }));
+        assert_eq!(login_failure_message(&step, 200), "账号或密码错误");
+        assert_eq!(sms_failure_message(&step, 200), "短信验证码错误");
+
+        // HTTP 层异常单独提示，不误报成账号密码错误
+        assert!(login_failure_message(&step, 502).contains("502"));
+        assert!(sms_failure_message(&step, 502).contains("502"));
+    }
+
+    #[test]
+    fn login_bodies_match_kotlin_fields() {
+        let body = base_login_body("25.0.5.25", "513006", "credit-key");
+        assert_eq!(str_field(&body, "protocolVersion"), "301");
+        assert_eq!(str_field(&body, "platformVersion"), "10");
+        assert_eq!(str_field(&body, "appid"), "40");
+        assert_eq!(str_field(&body, "clientVersion"), "25.0.5.25");
+        assert_eq!(str_field(&body, "sdkVersion"), "513006");
+        assert_eq!(str_field(&body, "peerID"), FALLBACK_PEER_ID);
+        assert_eq!(str_field(&body, "devicesign"), FALLBACK_DEVICE_SIGN);
+        assert_eq!(str_field(&body, "creditkey"), "credit-key");
+        assert_eq!(
+            str_field(&body, "appName"),
+            "ANDROID-com.xunlei.downloadprovider"
+        );
+        let sequence = str_field(&body, "sequenceNo");
+        assert_eq!(sequence.len(), 8);
+        assert!(sequence.chars().all(|c| c.is_ascii_digit()));
+
+        // 账号密码登录：不填 creditkey / captcha，带 userName/passWord/isMd5Pwd
+        let body = password_login_body("13800000000", "p@ss word");
+        assert_eq!(str_field(&body, "userName"), "13800000000");
+        assert_eq!(str_field(&body, "passWord"), "p@ss word");
+        assert_eq!(str_field(&body, "isMd5Pwd"), "0");
+        assert_eq!(str_field(&body, "creditkey"), "");
+        assert_eq!(str_field(&body, "clientVersion"), "25.0.5.25");
+
+        // 短信验证码登录：body 带 creditkey / token / mobile / smsCode
+        let body = sms_login_body("13800000000", "123456", "ck", "tk");
+        assert_eq!(str_field(&body, "mobile"), "13800000000");
+        assert_eq!(str_field(&body, "smsCode"), "123456");
+        assert_eq!(str_field(&body, "token"), "tk");
+        assert_eq!(str_field(&body, "creditkey"), "ck");
+        assert_eq!(str_field(&body, "clientVersion"), APP_CLIENT_VERSION);
+    }
+
+    #[test]
+    fn login_credential_cookie_parses_back() {
+        let cookie = credential_cookie("tok-abc");
+        assert_eq!(
+            cookie,
+            format!("access_token=tok-abc; device_id={FALLBACK_DEVICE_ID}")
+        );
+        // 产出的凭证串必须能被本模块自己的 cookie 解析逻辑（形态 3）读回来
+        let cred = XunleiCredential::parse(&cookie);
+        assert_eq!(cred.access_token, "tok-abc");
+        assert_eq!(cred.device_id, FALLBACK_DEVICE_ID);
+        assert_eq!(cred.channel, CaptchaChannel::App);
+    }
+
+    #[tokio::test]
+    async fn login_rejects_empty_input_before_network() {
+        assert!(login_with_password("  ", "password").await.is_err());
+        assert!(login_with_password("user", "").await.is_err());
+        assert!(login_with_sms("", "123456", "ck", "tk").await.is_err());
+        assert!(login_with_sms("13800000000", " ", "ck", "tk")
+            .await
+            .is_err());
     }
 }

@@ -812,6 +812,356 @@ pub fn download_headers() -> [(&'static str, &'static str); 2] {
     [("User-Agent", WEB_UA), ("Referer", DOWNLOAD_REFERER)]
 }
 
+// ---------- 账号密码登录（文档 §2） ----------
+//
+// 移植自 Kotlin `GuangYaApi.signIn` / `doSignIn` / `initCaptcha` / `normalizeAccount` /
+// `metaFor` / `accountRequest` / `parseTokens` / `mapSigninError`（GuangYaApi.kt 第 83-151、
+// 685-786、911-946 行）与 `GuangYaConstants.kt` 的模块常量。
+//
+// 光鸭不支持「网页登录 → 抓 Cookie」（Kotlin 注释里说的网页登录是给用户去官网走短信/扫码，
+// 本函数对应原生的账号密码通道）：账号 API 走 account.guangyapan.com，请求要带整套
+// `X-Device-*` 设备头；密码登录前必须先 `POST /v1/shield/captcha/init` 初始化人机验证，
+// 把它下发的 `captcha_token` 作为 `X-Captcha-Token` 头随 signin 一起发。
+// 纯 HTTP 客户端无法执行网页人机验证，遇到 `captcha_required` / `captcha_invalid` 时按
+// Kotlin 语义重新初始化并重试（首次之外最多 2 次），仍失败就返回明确中文错误、不 panic。
+
+/// 账号 API 基址（文档 §1）
+const ACCOUNT_BASE: &str = "https://account.guangyapan.com";
+/// 客户端标识（文档 §1）
+const CLIENT_ID: &str = "aMe-8VSlkrbQXpUR";
+const CLIENT_VERSION: &str = "0.0.1";
+const SDK_VERSION: &str = "9.1.3";
+const PROTOCOL_VERSION: &str = "301";
+/// 网页端设备指纹（注意 X-Device-Model 本身已是 URL 编码形态，与网页端同款）
+const DEVICE_MODEL: &str = "chrome%2F131.0.0.0";
+const DEVICE_NAME: &str = "PC-Chrome";
+const OS_VERSION: &str = "Win32";
+const PLATFORM_VERSION: &str = "1";
+
+/// 人机验证初始化 / 密码登录端点（文档 §2.4/§2.5）
+const CAPTCHA_INIT_PATH: &str = "/v1/shield/captcha/init";
+const SIGNIN_PATH: &str = "/v1/auth/signin";
+/// 登录用的人机验证 action（文档 §2.4）
+const SIGNIN_CAPTCHA_ACTION: &str = "POST:/v1/auth/signin";
+/// 人机验证令牌失效的重试上限（对齐 Kotlin：首次之外最多重试 2 次）
+const SIGNIN_CAPTCHA_RETRIES: usize = 2;
+
+/// 登录设备（deviceId 32 位十六进制 + deviceSign，文档 §1.4）。
+///
+/// Kotlin 由 `GuangYaAccountRepository` 缓存设备并注入 `signIn`；Rust 侧没有账号持久化层，
+/// 这里用进程级 `OnceLock` 缓存同一套设备（同一进程内多次登录设备不变，接近 App 安装级设备标识）。
+struct AccountDevice {
+    id: String,
+    sign: String,
+}
+
+/// 生成登录设备：32 位十六进制 deviceId + `wdi10.<deviceId><32hex>` deviceSign（文档 §1.4）。
+fn new_account_device() -> AccountDevice {
+    let id = rand_hex(32);
+    let sign = format!("wdi10.{id}{}", rand_hex(32));
+    AccountDevice { id, sign }
+}
+
+/// 进程级登录设备（首次登录时生成，后续登录复用同一套 deviceId / deviceSign）。
+fn login_device() -> &'static AccountDevice {
+    static DEVICE: OnceLock<AccountDevice> = OnceLock::new();
+    DEVICE.get_or_init(new_account_device)
+}
+
+/// X-Device-Id：取 deviceSign 中第一个 "." 之后的 32 个字符；不足则回退 deviceId（文档 §1.4）。
+fn device_id_from_sign(sign: &str, fallback: &str) -> String {
+    if let Some((_, rest)) = sign.split_once('.') {
+        if rest.chars().count() >= 32 {
+            return rest.chars().take(32).collect();
+        }
+    }
+    fallback.to_string()
+}
+
+/// 账号 API 公共头（文档 §1.3）：一整套 `X-Device-*` + Origin/Referer/Accept-Language/UA。
+/// X-Device-Id / X-Device-Sign 需 URL 编码（网页端同款）；`authorization` 非空时追加 Bearer。
+fn account_headers(
+    device: &AccountDevice,
+    authorization: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    let device_id = device_id_from_sign(&device.sign, &device.id);
+    let mut headers: Vec<(&'static str, String)> = vec![
+        ("X-Client-Id", CLIENT_ID.to_string()),
+        ("X-Client-Version", CLIENT_VERSION.to_string()),
+        ("X-Device-Id", urlencoding::encode(&device_id).into_owned()),
+        ("X-Device-Model", DEVICE_MODEL.to_string()),
+        ("X-Device-Name", DEVICE_NAME.to_string()),
+        (
+            "X-Device-Sign",
+            urlencoding::encode(&device.sign).into_owned(),
+        ),
+        ("X-Os-Version", OS_VERSION.to_string()),
+        ("X-Platform-Version", PLATFORM_VERSION.to_string()),
+        ("X-Protocol-Version", PROTOCOL_VERSION.to_string()),
+        ("X-Sdk-Version", SDK_VERSION.to_string()),
+        ("Accept", "application/json, text/plain, */*".to_string()),
+        // 登录/发码/刷新这些账号接口同样要带 Origin、Referer、Accept-Language：
+        // 只带 User-Agent 时风控严格的线路会直接 403 / 参数错误（Kotlin 同款注释）。
+        ("Origin", WEB_SITE.to_string()),
+        ("Referer", format!("{WEB_SITE}/")),
+        ("Accept-Language", "zh-CN".to_string()),
+        ("User-Agent", WEB_UA.to_string()),
+    ];
+    if let Some(token) = authorization.map(str::trim).filter(|token| !token.is_empty()) {
+        headers.push(("Authorization", format!("Bearer {token}")));
+    }
+    headers
+}
+
+/// 账号 API 的 JSON POST 请求构造（对应 Kotlin `accountRequest` 的 POST 分支）。
+fn account_request(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    device: &AccountDevice,
+) -> reqwest::RequestBuilder {
+    let mut request = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .body(body.to_string());
+    for (key, value) in account_headers(device, None) {
+        request = request.header(key, value);
+    }
+    request
+}
+
+/// 账号 API POST 并解析 JSON：HTTP 非 2xx 也先解析 body（业务码在 JSON 里），与 Kotlin 口径一致。
+async fn account_post(
+    client: &reqwest::Client,
+    url: &str,
+    body: &Value,
+    device: &AccountDevice,
+) -> Result<Value> {
+    let response = account_request(client, url, body, device)
+        .send()
+        .await
+        .with_context(|| format!("光鸭账号请求失败：{url}"))?;
+    execute_json(response).await
+}
+
+/// 取字段文本，空串返回 None（对齐 Kotlin `optString(...).takeIf { it.isNotBlank() }`）。
+fn non_empty_text(value: &Value, key: &str) -> Option<String> {
+    let text = text_of(value, key);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// 人机验证初始化结果：token 可能为空（部分场景服务端不要求）；url 非空表示需要网页验证（文档 §2.4）。
+#[derive(Debug, Clone)]
+struct CaptchaInit {
+    token: Option<String>,
+    url: Option<String>,
+}
+
+/// 初始化人机验证（文档 §2.4）：登录用 `action = POST:/v1/auth/signin`。
+async fn init_captcha(
+    client: &reqwest::Client,
+    device: &AccountDevice,
+    meta: &Value,
+    action: &str,
+) -> Result<CaptchaInit> {
+    let body = json!({
+        "client_id": CLIENT_ID,
+        "action": action,
+        "device_id": device.id,
+        "captcha_token": "",
+        "meta": meta,
+    });
+    let url = format!("{ACCOUNT_BASE}{CAPTCHA_INIT_PATH}");
+    let json = account_post(client, &url, &body, device).await?;
+    Ok(CaptchaInit {
+        token: non_empty_text(&json, "captcha_token"),
+        url: non_empty_text(&json, "url"),
+    })
+}
+
+/// 内部信号：signin 返回 `captcha_required` / `captcha_invalid`，需重新初始化人机验证后重试。
+///
+/// Kotlin 用私有异常 `CaptchaException` 表达同一语义；Rust 无异常，用可 downcast 的
+/// 错误标记在 [`sign_in`] 里识别并重试，其它错误原样上抛。
+#[derive(Debug)]
+struct CaptchaRequired;
+
+impl std::fmt::Display for CaptchaRequired {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("光鸭需要人机验证")
+    }
+}
+
+impl std::error::Error for CaptchaRequired {}
+
+/// `code` / `error` 命中 `captcha_required` / `captcha_invalid`（Kotlin `doSignIn` 同款判定）。
+fn is_captcha_error(json: &Value) -> bool {
+    let code = text_of(json, "code");
+    let error = text_of(json, "error");
+    matches!(code.as_str(), "captcha_required" | "captcha_invalid")
+        || matches!(error.as_str(), "captcha_required" | "captcha_invalid")
+}
+
+/// 账号规范化（文档 §2.5）：11 位手机号 → `+86 xxx`；带 +86 前缀去空格；其余原样（trim）。
+fn normalize_account(raw: &str) -> String {
+    let account = raw.trim();
+    if account.is_empty() {
+        return String::new();
+    }
+    let digits: String = account
+        .chars()
+        .filter(|character| character.is_ascii_digit())
+        .collect();
+    if account.starts_with("+86") {
+        return format!("+86 {}", digits.strip_prefix("86").unwrap_or(&digits));
+    }
+    if account.chars().count() == 11 && account.chars().all(|character| character.is_ascii_digit())
+    {
+        return format!("+86 {account}");
+    }
+    account.to_string()
+}
+
+/// 登录 meta：按账号形态区分手机号 / 邮箱 / 用户名（文档 §2.5，Kotlin `metaFor`）。
+fn meta_for(account: &str) -> Value {
+    if account.starts_with('+') {
+        json!({ "phone_number": account })
+    } else if account.contains('@') {
+        json!({ "email": account })
+    } else {
+        json!({ "username": account })
+    }
+}
+
+/// signin 失败文案映射（文档 §10，Kotlin `mapSigninError`）：业务码优先，其次服务端 msg。
+fn map_signin_error(json: &Value, error: &str) -> String {
+    let mut code = text_of(json, "code");
+    if code.is_empty() {
+        code = error.trim().to_string();
+    }
+    let server = server_msg(json);
+    let mapped = match code.as_str() {
+        "too_many_requests" => "光鸭登录尝试过于频繁，请稍后重试",
+        "invalid_password"
+        | "invalid_account_or_password"
+        | "invalid_credentials"
+        | "unauthenticated"
+        | "user_not_found" => "光鸭账号或密码不正确，请检查后重试",
+        "password_required" | "password_not_set" => "该光鸭账号尚未设置密码，请切换网页登录",
+        "verification_required" | "verification_code_required" => {
+            "光鸭需要短信验证，请切换网页登录继续"
+        }
+        _ => "",
+    };
+    if !mapped.is_empty() {
+        return mapped.to_string();
+    }
+    if server.is_empty() {
+        "光鸭登录失败，请检查账号密码，或切换网页登录".to_string()
+    } else {
+        server
+    }
+}
+
+/// 令牌解析：字段可能在 `data` 节点、也可能在顶层，两套命名都兼容（Kotlin `parseTokens`）。
+///
+/// 只取 access_token：本模块对外约定 `cookie` 参数就是光鸭 access token，返回签名固定为 String；
+/// refresh_token / expires_in 供上层刷新用，Rust 版未建模（见文件头「未移植」说明）。
+fn parse_access_token(json: &Value) -> Result<String> {
+    let data = data_of(json).unwrap_or(json);
+    let access = first_non_blank(data, &["access_token", "accessToken"]);
+    if access.is_empty() {
+        bail!("光鸭登录失败，请检查账号密码，或切换网页登录");
+    }
+    Ok(access)
+}
+
+/// 执行一次密码登录（文档 §2.5）：captcha 令牌非空时带 `X-Captcha-Token` 头。
+/// 业务判定需要人机验证时返回 [`CaptchaRequired`] 信号，由 [`sign_in`] 重新初始化并重试。
+async fn do_sign_in(
+    client: &reqwest::Client,
+    username: &str,
+    password: &str,
+    captcha_token: Option<&str>,
+    device: &AccountDevice,
+) -> Result<String> {
+    let body = json!({
+        "client_id": CLIENT_ID,
+        "username": username,
+        "password": password,
+    });
+    let url = format!("{ACCOUNT_BASE}{SIGNIN_PATH}");
+    let mut request = account_request(client, &url, &body, device);
+    if let Some(token) = captcha_token.map(str::trim).filter(|token| !token.is_empty()) {
+        request = request.header("X-Captcha-Token", token);
+    }
+    let response = request
+        .send()
+        .await
+        .context("光鸭登录请求发送失败，请检查网络")?;
+    let json = execute_json(response).await?;
+    if is_captcha_error(&json) {
+        return Err(anyhow::Error::new(CaptchaRequired));
+    }
+    if !is_success(&json) {
+        let error = text_of(&json, "error");
+        bail!("{}", map_signin_error(&json, &error));
+    }
+    parse_access_token(&json)
+}
+
+/// 光鸭账号密码登录（含人机验证重试），成功返回 access_token。
+///
+/// 流程（Kotlin `signIn`，文档 §2.4/§2.5）：账号规范化 → 按账号形态组 meta →
+/// 初始化人机验证 → signin（带 captcha_token）→ 仅在 `captcha_required` / `captcha_invalid`
+/// 时重新初始化并重试（首次之外最多 2 次）→ 返回 access_token。
+///
+/// 纯 HTTP 客户端无法执行网页人机验证：初始化只给 `url`、不给 `captcha_token` 时直接返回
+/// 明确中文提示（Kotlin `signIn` 未校验 url，这里按「不能卡死在重试」补强）。
+pub async fn sign_in(username: &str, password: &str) -> anyhow::Result<String> {
+    let client = client()?;
+    let device = login_device();
+    let account = normalize_account(username);
+    let meta = meta_for(&account);
+    let mut captcha = init_captcha(&client, device, &meta, SIGNIN_CAPTCHA_ACTION).await?;
+    // 初始化返回 url 表示必须走网页人机验证：应用内（纯 HTTP）无法完成，直接给可执行提示
+    if captcha.url.is_some() && captcha.token.is_none() {
+        bail!("光鸭需要人机验证，请稍后在官方网页登录");
+    }
+    let mut retries = 0usize;
+    loop {
+        match do_sign_in(
+            &client,
+            &account,
+            password,
+            captcha.token.as_deref(),
+            device,
+        )
+        .await
+        {
+            Ok(token) => return Ok(token),
+            Err(error) => {
+                // 只有 captcha 类失败才重试；账号密码错误等直接上抛
+                if error.downcast_ref::<CaptchaRequired>().is_none() {
+                    return Err(error);
+                }
+                if retries >= SIGNIN_CAPTCHA_RETRIES {
+                    bail!("光鸭安全验证未通过，请重试或切换网页登录");
+                }
+                retries += 1;
+                captcha = init_captcha(&client, device, &meta, SIGNIN_CAPTCHA_ACTION).await?;
+                if captcha.url.is_some() && captcha.token.is_none() {
+                    bail!("光鸭需要人机验证，请稍后在官方网页登录");
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,4 +1205,60 @@ mod tests {
         assert!(parse_share_url("https://www.guangyapan.com/not-a-share").is_err());
         assert!(parse_share_url("https://evilguangyapan.com/s/abc123").is_err());
     }
+
+    #[test]
+    fn normalize_account_forms() {
+        // 11 位手机号补 +86；已带 +86 的去空格重排；其余原样（仅 trim）
+        assert_eq!(normalize_account(" 13800138000 "), "+86 13800138000");
+        assert_eq!(normalize_account("+86 138 0013 8000"), "+86 13800138000");
+        assert_eq!(normalize_account("1380013800"), "1380013800");
+        assert_eq!(normalize_account("user@example.com"), "user@example.com");
+        assert_eq!(normalize_account(""), "");
+    }
+
+    #[test]
+    fn meta_for_switches_by_account_shape() {
+        assert_eq!(meta_for("+86 13800138000")["phone_number"], "+86 13800138000");
+        assert_eq!(meta_for("user@example.com")["email"], "user@example.com");
+        assert_eq!(meta_for("someone")["username"], "someone");
+    }
+
+    #[test]
+    fn device_id_from_sign_takes_32_chars_after_dot() {
+        let id = "0123456789abcdef0123456789abcdef";
+        let sign = format!("wdi10.{id}fedcba9876543210fedcba9876543210");
+        assert_eq!(device_id_from_sign(&sign, "fallback"), id);
+        assert_eq!(device_id_from_sign("nodot", "fallback"), "fallback");
+        assert_eq!(device_id_from_sign("wdi10.short", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn map_signin_error_messages() {
+        assert_eq!(
+            map_signin_error(&json!({ "code": "invalid_password" }), ""),
+            "光鸭账号或密码不正确，请检查后重试"
+        );
+        assert_eq!(
+            map_signin_error(&json!({ "msg": "服务端提示" }), ""),
+            "服务端提示"
+        );
+        assert_eq!(
+            map_signin_error(&json!({}), ""),
+            "光鸭登录失败，请检查账号密码，或切换网页登录"
+        );
+    }
+
+    #[test]
+    fn parse_access_token_nested_and_top_level() {
+        assert_eq!(
+            parse_access_token(&json!({ "data": { "access_token": "tok-1" } })).unwrap(),
+            "tok-1"
+        );
+        assert_eq!(
+            parse_access_token(&json!({ "accessToken": "tok-2" })).unwrap(),
+            "tok-2"
+        );
+        assert!(parse_access_token(&json!({ "success": true })).is_err());
+    }
+
 }
