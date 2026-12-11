@@ -926,6 +926,7 @@ const ACCOUNTS = (() => {
       actions.append(menuBtn);
       if (view.menuOpen === platform.id) {
         const menu = el('div', 'dropdown-menu');
+        menu.addEventListener('click', (event) => event.stopPropagation());
         if (pendingLogin && pendingLogin.platform === platform.id) {
           menu.append(button('取消登录', 'dropdown-item', () => cancelLogin()));
         } else {
@@ -1034,6 +1035,7 @@ const ACCOUNTS = (() => {
       actions.append(menuBtn);
       if (view.videoMenuOpen === vp.id) {
         const menu = el('div', 'dropdown-menu');
+        menu.addEventListener('click', (event) => event.stopPropagation());
         if (vp.needLogin) {
           if (acc) {
             menu.append(button('重新登录', 'dropdown-item', () => {
