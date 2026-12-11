@@ -813,7 +813,8 @@ const resolveState = {
   cookie: '',
   kind: '',
   githubHint: false,
-  mode: 'input', // input | browse | github
+  mode: 'input', // input | browse | github | video
+  video: null, // 视频解析结果
   loading: false,
   error: '',
   files: [],
@@ -884,6 +885,8 @@ function buildResolve(host) {
     dlJobs.forEach((_job, fileName) => paintJob(fileName));
   } else if (resolveState.mode === 'github') {
     host.append(buildGithubView());
+  } else if (resolveState.mode === 'video') {
+    host.append(buildVideoView());
   } else {
     host.append(buildResolveInput());
     host.append(buildResolveTips());
@@ -1007,7 +1010,7 @@ function buildResolveInput() {
 function buildResolveTips() {
   const tips = el('div', 'hint');
   tips.innerHTML =
-    '支持：夸克 / UC / 百度 / 迅雷 / 139 / 123 / 115 / 蓝奏云 / 光鸭云盘，以及 GitHub 文件直链。<br />' +
+    '支持：夸克 / UC / 百度 / 迅雷 / 139 / 123 / 115 / 蓝奏云 / 光鸭云盘，以及 GitHub 文件直链、B站 / AcFun / 抖音 / 快手 / 微博 / 小红书 / Pixiv 视频与图集。<br />' +
     '提示：解析失败多半是 Cookie 失效，重新登录网盘复制 Cookie 再试；Ctrl + Enter 可直接解析。';
   return tips;
 }
@@ -1117,7 +1120,19 @@ async function doParse() {
         toast('已识别为 GitHub 文件直链', 'success');
         return;
       }
-      throw new Error('无法识别的链接（支持夸克 / UC / 百度 / 迅雷 / 139 / 123 / 115 / 蓝奏云 / 光鸭，以及 GitHub 文件直链）');
+      // 视频平台：bilibili/acfun/抖音/快手/微博/小红书/Pixiv
+      let vkind = null;
+      try { vkind = await invoke('video_kind', { url }); } catch (_) { vkind = null; }
+      if (vkind) {
+        const info = await invoke('video_parse', { url, cookie: String(resolveState.cookie || '').trim() });
+        resolveState.video = info;
+        resolveState.loading = false;
+        resolveState.mode = 'video';
+        repaintResolve();
+        toast('已识别为 ' + vkind + ' 内容', 'success');
+        return;
+      }
+      throw new Error('无法识别的链接（支持夸克 / UC / 百度 / 迅雷 / 139 / 123 / 115 / 蓝奏云 / 光鸭 / 视频平台，以及 GitHub 文件直链）');
     }
 
     const cookie = String(resolveState.cookie || '').trim();
@@ -1189,6 +1204,113 @@ function backToInput() {
   resolveState.dirError = '';
   resolveState.error = '';
   repaintResolve();
+}
+
+/* ----------------------------- 8.3b 视频视图 ----------------------------- */
+function buildVideoView() {
+  const info = resolveState.video || {};
+  const frag = document.createDocumentFragment();
+
+  const head = el('div', 'browse-head');
+  const backBtn = button('', 'icon-btn', backToInput);
+  backBtn.title = '返回解析';
+  backBtn.innerHTML = icon('chevronLeft');
+  const titleBox = el('div', 'grow');
+  titleBox.append(el('div', 'browse-title', String(info.title || '视频/图集')));
+  titleBox.append(el('div', 'browse-sub', (info.platform_label || info.platform || '') + (info.author ? ' · ' + info.author : '')));
+  head.append(backBtn, titleBox);
+  frag.append(head);
+
+  if (info.cover) {
+    const cover = el('div', 'card');
+    cover.style.padding = '0';
+    cover.style.overflow = 'hidden';
+    const img = document.createElement('img');
+    img.src = String(info.cover);
+    img.style.width = '100%';
+    img.style.display = 'block';
+    img.referrerPolicy = 'no-referrer';
+    img.addEventListener('error', () => cover.remove());
+    cover.append(img);
+    frag.append(cover);
+  }
+
+  const streams = Array.isArray(info.streams) ? info.streams : [];
+  if (streams.length) {
+    const list = el('div', 'list');
+    streams.forEach((stream) => {
+      const row = el('div', 'list-row file-row');
+      const iconBox = el('div', 'file-icon');
+      iconBox.innerHTML = icon('file');
+      row.append(iconBox);
+      const main = el('div', 'list-row-main');
+      main.append(el('div', 'list-row-title', String(stream.label || '默认')));
+      main.append(el('div', 'list-row-sub', String(stream.kind || 'mp4').toUpperCase()));
+      row.append(main);
+      const actions = el('div', 'file-actions');
+      const btn = button('下载', 'btn btn-sm', async () => {
+        btn.disabled = true;
+        btn.textContent = '已加入';
+        try {
+          const ext = String(stream.kind || 'mp4') === 'hls' ? '.ts' : '.mp4';
+          const name = String(info.title || 'video').replace(/[\\/:*?"<>|]/g, '_') + ext;
+          await invoke('video_download', {
+            url: String(stream.url),
+            fileName: name,
+            headers: Array.isArray(stream.headers) ? stream.headers : [],
+            saveDir: String((Yunx.state.settings && Yunx.state.settings.save_dir) || ''),
+            engine: String((Yunx.state.settings && Yunx.state.settings.engine) || 'builtin'),
+            threads: Number((Yunx.state.settings && Yunx.state.settings.threads) || 8),
+          });
+          toast('已加入下载队列：' + name, 'success');
+        } catch (err) {
+          btn.disabled = false;
+          btn.textContent = '下载';
+          toast('下载失败：' + errorText(err), 'error', 4000);
+        }
+      });
+      actions.append(btn);
+      row.append(actions);
+      list.append(row);
+    });
+    frag.append(list);
+  }
+
+  const images = Array.isArray(info.images) ? info.images : [];
+  if (images.length) {
+    const box = el('div', 'card stack');
+    box.append(el('div', 'field-label', '图集（' + images.length + ' 张）'));
+    images.forEach((src, index) => {
+      const row = el('div', 'row');
+      row.append(el('span', 'grow', '图片 ' + (index + 1)));
+      const btn = button('下载', 'btn btn-sm btn-outline', async () => {
+        btn.disabled = true;
+        try {
+          const name = String(info.title || 'image').replace(/[\\/:*?"<>|]/g, '_') + '_' + (index + 1) + '.jpg';
+          await invoke('video_download', {
+            url: String(src),
+            fileName: name,
+            headers: Array.isArray(info.image_headers) ? info.image_headers : [],
+            saveDir: String((Yunx.state.settings && Yunx.state.settings.save_dir) || ''),
+            engine: 'builtin',
+            threads: 4,
+          });
+          toast('已加入下载队列：' + name, 'success');
+        } catch (err) {
+          btn.disabled = false;
+          toast('下载失败：' + errorText(err), 'error', 4000);
+        }
+      });
+      row.append(btn);
+      box.append(row);
+    });
+    frag.append(box);
+  }
+
+  if (!streams.length && !images.length) {
+    frag.append(emptyState('file', '没有可下载的内容', '该链接可能需要在浏览器中打开', button('返回解析', 'btn btn-sm', backToInput)));
+  }
+  return frag;
 }
 
 /* ----------------------------- 8.3 文件浏览视图 ----------------------------- */

@@ -157,6 +157,37 @@ fn download_headers(platform: &str, cookie: &str) -> Vec<(String, String)> {
     h
 }
 
+// ---------------- 视频平台解析 ----------------
+
+#[tauri::command]
+async fn video_parse(url: String, cookie: String) -> Result<serde_json::Value, String> {
+    let info = yunx_core::video::parse(&url, &cookie)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::to_value(info).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn video_kind(url: String) -> Option<String> {
+    yunx_core::video::detect(&url).map(|p| p.label().to_string())
+}
+
+/// 视频流下载：m3u8 自动走 HLS，其余走分片；统一进任务队列。
+#[tauri::command]
+async fn video_download(
+    mgr: tauri::State<'_, yunx_core::tasks::TaskManager>,
+    url: String,
+    file_name: String,
+    headers: Vec<(String, String)>,
+    save_dir: String,
+    engine: String,
+    threads: u32,
+) -> Result<u64, String> {
+    mgr.add(url, file_name, headers, save_dir, engine, threads)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 // ---------------- 任务管理 ----------------
 
 #[tauri::command]
@@ -578,6 +609,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             pan_kind,
+            video_kind,
+            video_parse,
+            video_download,
             pan_list,
             pan_download,
             github_parse,

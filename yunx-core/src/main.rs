@@ -161,6 +161,24 @@ async fn main() -> Result<()> {
             };
             println!("saved={}", path.display());
         }
+        Some("vparse") => {
+            let url = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("usage: yunx vparse <video-url> [cookie]"))?;
+            let cookie = args.get(3).cloned().unwrap_or_default();
+            let info = yunx_core::video::parse(url, &cookie).await?;
+            println!(
+                "platform={} title={} author={}",
+                info.platform_label, info.title, info.author
+            );
+            for s in &info.streams {
+                println!("  stream [{}] {} url_len={}", s.label, s.kind, s.url.len());
+            }
+            for (i, img) in info.images.iter().enumerate() {
+                println!("  image[{i}] len={}", img.len());
+            }
+            println!("streams={} images={}", info.streams.len(), info.images.len());
+        }
         Some("transfer") => {
             let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]"))?;
             let cookie = args.get(3).ok_or_else(|| anyhow::anyhow!("missing cookie"))?;
@@ -273,6 +291,7 @@ async fn main() -> Result<()> {
             println!("  yunx lsmine <cookie> [dir_fid]");
             println!("  yunx pan <share-url> [cookie] [pdir_fid]  (自动识别网盘)");
             println!("  yunx dl <share-url> <cookie> <pdir_fid> <index> [dir] [threads] [--aria2]  (全网盘通用)");
+            println!("  yunx vparse <video-url> [cookie]  (B站/抖音/微博等视频解析)");
         }
     }
     Ok(())
