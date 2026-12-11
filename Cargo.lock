@@ -4775,7 +4775,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "yunx-desktop-rs"
+name = "yunx-desktop"
 version = "0.1.0"
 dependencies = [
  "serde",

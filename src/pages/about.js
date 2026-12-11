@@ -125,7 +125,7 @@ function renderAbout(host) {
   logo.append(logoIcon);
 
   const titleBox = el('div', 'grow');
-  const appName = el('div', null, '云析 RS');
+  const appName = el('div', null, 'YunXi');
   appName.style.cssText = 'font-size:17px;font-weight:600;';
   const versionEl = el('div', 'hint', '版本读取中…');
   titleBox.append(appName, versionEl, hint('网盘分享链接解析与多线程下载工具（Rust + Tauri 版）'));
@@ -145,7 +145,7 @@ function renderAbout(host) {
   const licenseCard = el('div', 'card stack');
   licenseCard.append(
     hint(
-      '云析 RS 以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）开源发布，' +
+      'YunXi 以 GNU Affero 通用公共许可证第 3 版（AGPL-3.0）开源发布，' +
         '移植并重写自 CYQawa/YunX（Android，AGPL-3.0）。本版本为第三方维护的桌面重写版，' +
         '非原项目官方发布，上游代码版权归原作者所有。你可以自由使用、修改和分发本程序，' +
         '但修改后的程序在通过网络提供服务时，也必须以 AGPL-3.0 公开源代码。',
@@ -183,7 +183,7 @@ function renderAbout(host) {
   host.append(disclaimerCard);
 
   /* ---------- 页脚 ---------- */
-  const footer = hint('云析 RS · Rust + Tauri · AGPL-3.0');
+  const footer = hint('YunXi · Rust + Tauri · AGPL-3.0');
   footer.style.textAlign = 'center';
   footer.style.padding = '6px 0 4px';
   host.append(footer);

@@ -1,6 +1,6 @@
 //! YunX 核心库：网盘 / GitHub 链接解析与下载。
 //!
-//! `yunx`（bin，命令行验证用）与 Tauri 壳 `yunx-desktop-rs` 共享这套实现。
+//! `yunx`（bin，命令行验证用）与 Tauri 壳 `yunx-desktop` 共享这套实现。
 
 pub mod accounts;
 pub mod cloud;
