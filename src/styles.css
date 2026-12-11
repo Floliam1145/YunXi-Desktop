@@ -1424,3 +1424,12 @@ button:focus:not(:focus-visible) {
   padding: 8px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
 .dropdown-item:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
 .dropdown-item.danger { color: #F2B8B5; }
+
+/* ===== 网盘品牌图标 ===== */
+.platform-logo { width: 38px; height: 38px; border-radius: 12px; display: flex; align-items: center;
+  justify-content: center; font-weight: 700; font-size: 13px; flex: none; }
+/* ===== 设置二级菜单进入动画 ===== */
+@keyframes section-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: translateX(0); } }
+@keyframes section-back { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
+.section-enter { animation: section-in .22s cubic-bezier(.2,.7,.3,1); }
+.settings-back .section-enter { animation: section-back .22s cubic-bezier(.2,.7,.3,1); }

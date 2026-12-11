@@ -14,6 +14,48 @@ struct PanFileDto {
 
 // ---------------- 解析 / 下载 ----------------
 
+/// URL → 账号库平台 id（PanKind → cloud 平台 id）。
+fn platform_of_url(url: &str) -> Option<String> {
+    yunx_core::pan::detect(url).map(|k| match k {
+        yunx_core::pan::PanKind::Quark => "quark",
+        yunx_core::pan::PanKind::UC => "uc",
+        yunx_core::pan::PanKind::Baidu => "baidu",
+        yunx_core::pan::PanKind::C139 => "c139",
+        yunx_core::pan::PanKind::GuangYa => "guangya",
+        yunx_core::pan::PanKind::Lanzou => "lanzou",
+        yunx_core::pan::PanKind::Pan115 => "pan115",
+        yunx_core::pan::PanKind::Pan123 => "pan123",
+        yunx_core::pan::PanKind::Pan189 => "pan189",
+        yunx_core::pan::PanKind::Xunlei => "xunlei",
+        yunx_core::pan::PanKind::GitHub => "",
+    })
+    .filter(|s: &&str| !s.is_empty())
+    .map(|s| s.to_string())
+}
+
+/// 打开数据目录（资源管理器）。
+#[tauri::command]
+fn open_data_dir() {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("yunx-rs");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::process::Command::new("explorer").arg(dir).spawn();
+}
+
+/// 选择目录（前端 dialog 插件不可用时的后端兜底：用 PowerShell 目录选择框，阻塞）。
+#[tauri::command]
+fn pick_directory() -> Option<String> {
+    let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description='选择下载目录'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-STA", "-Command", script])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
 #[tauri::command]
 fn pan_kind(share_url: String) -> Option<String> {
     yunx_core::pan::detect(&share_url).map(|k| k.name().to_string())
@@ -21,10 +63,18 @@ fn pan_kind(share_url: String) -> Option<String> {
 
 #[tauri::command]
 async fn pan_list(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
     share_url: String,
     cookie: String,
     pdir_fid: String,
 ) -> Result<Vec<PanFileDto>, String> {
+    let cookie = if cookie.trim().is_empty() {
+        platform_of_url(&share_url)
+            .map(|p| accounts.to_cookie(&p))
+            .unwrap_or_default()
+    } else {
+        cookie
+    };
     let files = yunx_core::pan_dispatch::list(&share_url, &cookie, &pdir_fid)
         .await
         .map_err(|e| e.to_string())?;
@@ -60,6 +110,7 @@ fn emit_progress(app: &tauri::AppHandle, file_name: &str, downloaded: u64, total
 #[tauri::command]
 async fn pan_download(
     app: tauri::AppHandle,
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
     share_url: String,
     cookie: String,
     pdir_fid: String,
@@ -68,6 +119,13 @@ async fn pan_download(
     use_aria2: bool,
     threads: u32,
 ) -> Result<String, String> {
+    let cookie = if cookie.trim().is_empty() {
+        platform_of_url(&share_url)
+            .map(|p| accounts.to_cookie(&p))
+            .unwrap_or_default()
+    } else {
+        cookie
+    };
     let (file, url) = yunx_core::pan_dispatch::share_link(&share_url, &cookie, &pdir_fid, file_index)
         .await
         .map_err(|e| e.to_string())?;
@@ -105,7 +163,7 @@ async fn pan_download(
             &file.name,
             &dir,
             &[],
-            threads.clamp(1, 32) as usize,
+            threads.clamp(1, 64) as usize,
             |p| emit_progress(&app, &file.name, p.downloaded, p.total),
         )
         .await
@@ -410,7 +468,10 @@ async fn login_start(
     let hub2 = hub.inner().clone();
     let label2 = label.clone();
     win.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed) {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
             hub2.cancel(&label2.trim_start_matches("login-").to_string());
         }
     });
@@ -425,29 +486,39 @@ fn login_poll(
     session_id: String,
 ) -> serde_json::Value {
     let label = format!("login-{}", session_id);
-    if let Some(win) = app.get_webview_window(&label) {
-        // 从 WebView 的 cookie store 抓 cookie（含 HttpOnly）
-        if let Ok(cookies) = win.cookies() {
-            let up = platform.to_uppercase();
-            let cookie_str = cookies
-                .iter()
-                .map(|c| format!("{}={}", c.name(), c.value()))
-                .collect::<Vec<_>>()
-                .join("; ");
-            if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
-                hub.complete(&session_id, cookie_str.clone());
+    // 1) hub 终态优先：用户已取消登录 / 窗口关闭事件已把会话置终态
+    if let Some(s) = hub.poll(&session_id) {
+        if !s.status.is_waiting() {
+            if let Some(win) = app.get_webview_window(&label) {
                 let _ = win.close();
-                return serde_json::json!({ "status": "logged_in", "cookie": cookie_str });
+            }
+            return serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie });
+        }
+    }
+    // 2) 窗口存在：只有在可见时读 cookie（不可见=用户已关闭但 Tauri 尚未销毁）
+    if let Some(win) = app.get_webview_window(&label) {
+        if win.is_visible().unwrap_or(false) {
+            if let Ok(cookies) = win.cookies() {
+                let up = platform.to_uppercase();
+                let cookie_str = cookies
+                    .iter()
+                    .map(|c| format!("{}={}", c.name(), c.value()))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
+                    hub.complete(&session_id, cookie_str.clone());
+                    let _ = win.close();
+                    return serde_json::json!({ "status": "logged_in", "cookie": cookie_str });
+                }
             }
             return serde_json::json!({ "status": "waiting", "cookie": "" });
         }
-        return serde_json::json!({ "status": "waiting", "cookie": "" });
+        hub.cancel(&session_id);
+        return serde_json::json!({ "status": "closed", "cookie": "" });
     }
-    // 窗口已关闭：看 hub 终态
-    match hub.poll(&session_id) {
-        Some(s) => serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie }),
-        None => serde_json::json!({ "status": "closed", "cookie": "" }),
-    }
+    // 3) 窗口不存在 = 已关闭
+    hub.cancel(&session_id);
+    serde_json::json!({ "status": "closed", "cookie": "" })
 }
 
 #[tauri::command]
@@ -552,6 +623,7 @@ fn selftest_report(list: String, err: String) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             eprintln!("[tauri] setup complete, window created");
             // 任务管理器：进度/状态变化通过 task-updated 事件推给前端
@@ -603,7 +675,7 @@ fn main() {
   try {
     const nav = document.querySelectorAll('[data-tab]');
     const tabs = Array.from(nav).map(n => n.dataset.tab).join(',');
-    // 云盘页（含账号面板）与设置页二级菜单
+    // 账号页与设置页二级菜单
     window.Yunx.router.go('cloud');
     await new Promise(r => setTimeout(r, 1500));
     const cloudText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 320);
@@ -663,6 +735,8 @@ fn main() {
             engine_stop,
             settings_get,
             settings_set,
+            open_data_dir,
+            pick_directory,
             check_update,
             open_url,
             ping,

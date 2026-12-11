@@ -961,29 +961,6 @@ function buildResolveInput() {
   kindRow.append(pasteBtn, clearBtn);
   card.append(kindRow);
 
-  // Cookie（可折叠）
-  const details = el('details', 'cookie-fold');
-  details.open = resolveState.cookieOpen || !!resolveState.cookie;
-  const summary = el('summary', null, 'Cookie（部分网盘需要）');
-  details.append(summary);
-  const cookieInput = el('input', 'input');
-  cookieInput.type = 'text';
-  cookieInput.id = 'rs-cookie';
-  cookieInput.placeholder = '浏览器登录网盘后复制 Cookie 粘贴到这里';
-  cookieInput.value = resolveState.cookie;
-  cookieInput.addEventListener('input', () => {
-    resolveState.cookie = cookieInput.value;
-    saveCookieSoon();
-  });
-  details.append(cookieInput);
-  const cookieHint = el('div', 'hint');
-  cookieHint.id = 'rs-cookie-hint';
-  details.append(cookieHint);
-  details.addEventListener('toggle', () => {
-    resolveState.cookieOpen = details.open;
-  });
-  card.append(details);
-
   // 解析按钮
   const parseBtn = button(resolveState.loading ? '' : '解析文件', 'btn btn-block');
   parseBtn.id = 'rs-parse';
@@ -1069,20 +1046,6 @@ function updateKindUi() {
     badge.textContent = label;
     badge.className = className;
   }
-  updateCookieHint();
-}
-
-function updateCookieHint() {
-  const hint = document.getElementById('rs-cookie-hint');
-  if (!hint) return;
-  const kind = resolveState.kind || '';
-  let text = '解析失败（提示需要 Cookie / 登录）时，请浏览器登录对应网盘后复制 Cookie 粘贴到这里。';
-  if (/夸克/.test(kind)) text = '夸克分享需要 Cookie：浏览器登录 pan.quark.cn，从开发者工具复制整段 Cookie。';
-  else if (/UC/i.test(kind)) text = 'UC 网盘通常需要 Cookie：登录 drive.uc.cn 后复制 Cookie。';
-  else if (/百度/.test(kind)) text = '百度网盘需要 Cookie：登录 pan.baidu.com 后复制 Cookie。';
-  else if (/迅雷/.test(kind)) text = '迅雷网盘可能需要 Cookie：登录 pan.xunlei.com 后复制 Cookie。';
-  else if (/123/.test(kind)) text = '123 云盘可能需要 Cookie / 登录态，解析失败时请补充 Cookie。';
-  hint.textContent = text;
 }
 
 /* ----------------------------- 8.2 解析动作 ----------------------------- */
@@ -1124,7 +1087,7 @@ async function doParse() {
       let vkind = null;
       try { vkind = await invoke('video_kind', { url }); } catch (_) { vkind = null; }
       if (vkind) {
-        const info = await invoke('video_parse', { url, cookie: String(resolveState.cookie || '').trim() });
+        const info = await invoke('video_parse', { url, cookie: '' });
         resolveState.video = info;
         resolveState.loading = false;
         resolveState.mode = 'video';
@@ -1135,8 +1098,7 @@ async function doParse() {
       throw new Error('无法识别的链接（支持夸克 / UC / 百度 / 迅雷 / 139 / 123 / 115 / 蓝奏云 / 光鸭 / 视频平台，以及 GitHub 文件直链）');
     }
 
-    const cookie = String(resolveState.cookie || '').trim();
-    if (cookie) saveCookieSoon();
+    const cookie = '';
 
     const files = await invoke('pan_list', { shareUrl: url, cookie, pdirFid: '0' });
     resolveState.files = Array.isArray(files) ? files : [];
@@ -1163,7 +1125,7 @@ async function fetchDir() {
   try {
     const files = await invoke('pan_list', {
       shareUrl: url,
-      cookie: String(resolveState.cookie || '').trim(),
+      cookie: '',
       pdirFid: currentDirFid(),
     });
     resolveState.files = Array.isArray(files) ? files : [];
@@ -1541,7 +1503,7 @@ async function startFileDownload(file, index) {
     const savePath = String(setting('save_dir', '') || '');
     const saved = await invoke('pan_download', {
       shareUrl: currentShareUrl(),
-      cookie: String(resolveState.cookie || '').trim(),
+      cookie: '',
       pdirFid: currentDirFid(),
       fileIndex: index,
       saveDir: savePath,

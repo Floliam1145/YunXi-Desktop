@@ -11,6 +11,20 @@
 const ACCOUNTS = (() => {
   const { invoke, router, ui, state } = window.Yunx;
 
+  /** 平台品牌色与徽标文字（网盘图标） */
+  const PLATFORM_META = {
+    quark: { color: '#4F7CFF', text: '夸' },
+    uc: { color: '#FF8C00', text: 'UC' },
+    baidu: { color: '#2E6BE6', text: '百' },
+    c139: { color: '#E63946', text: '翼' },
+    guangya: { color: '#00B4A0', text: '鸭' },
+    lanzou: { color: '#6C5CE7', text: '蓝' },
+    pan115: { color: '#3672F9', text: '115' },
+    pan123: { color: '#FF6B35', text: '123' },
+    pan189: { color: '#1C7FF2', text: '189' },
+    xunlei: { color: '#00A9FF', text: '雷' },
+  };
+
   const FALLBACK = [
     { id: 'quark', label: '夸克' },
     { id: 'uc', label: 'UC' },
@@ -359,8 +373,11 @@ const ACCOUNTS = (() => {
     const list = el('div', 'list');
     view.platforms.forEach((platform) => {
       const card = el('div', 'list-row clickable');
-      const iconBox = el('div', 'file-icon');
-      iconBox.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path></svg>';
+      const meta = PLATFORM_META[platform.id] || { color: '#6750A4', text: '盘' };
+      const iconBox = el('div', 'platform-logo');
+      iconBox.style.background = meta.color + '22';
+      iconBox.style.color = meta.color;
+      iconBox.textContent = meta.text;
       card.append(iconBox);
 
       const main = el('div', 'list-row-main');

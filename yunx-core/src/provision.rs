@@ -612,7 +612,7 @@ pub fn local_version(engine: &str) -> Option<String> {
     let exe = local_exe(engine)?;
     let version_file = exe.parent()?.join(VERSION_FILE);
     let text = fs::read_to_string(version_file).ok()?;
-    let text = text.trim();
+    let text = text.trim().trim_start_matches(['v', 'V']);
     if text.is_empty() {
         None
     } else {

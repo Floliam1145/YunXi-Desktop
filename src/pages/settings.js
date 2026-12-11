@@ -25,11 +25,10 @@ const SETTINGS = (() => {
 
   /** 一级分区定义（对齐原版 SettingsSection） */
   const SECTIONS = [
-    { id: 'download', title: '下载', summary: '引擎 · 线程数 · 保存目录' },
+    { id: 'download', title: '下载', summary: '引擎部署 · 线程数 · 保存目录' },
     { id: 'network', title: '网络', summary: 'GitHub 镜像 · Token' },
     { id: 'appearance', title: '外观', summary: '主题色 · 深浅色' },
-    { id: 'datalog', title: '数据与日志', summary: '任务与数据目录' },
-    { id: 'general', title: '通用', summary: 'aria2 / gopeed 引擎部署' },
+    { id: 'datalog', title: '数据与日志', summary: '数据目录 · 任务数据' },
     { id: 'about', title: '关于与更新', summary: '版本 · 更新检查 · 开源许可' },
   ];
 
@@ -219,13 +218,15 @@ const SETTINGS = (() => {
 
   function renderSection(host, sectionId) {
     const section = SECTIONS.find((s) => s.id === sectionId);
-    sectionHead(host, section ? section.title : '设置', section ? section.summary : '');
+    const wrap = el('div', 'section-enter');
+    host.append(wrap);
+    sectionHead(wrap, section ? section.title : '设置', section ? section.summary : '');
 
     const card = el('div', 'card stack');
-    host.append(card);
+    wrap.append(card);
 
     if (sectionId === 'download') {
-      card.append(sectionLabel('下载引擎'));
+      card.append(sectionLabel('下载引擎部署'));
       card.append(
         segmented(
           [
@@ -241,21 +242,68 @@ const SETTINGS = (() => {
       card.append(sectionLabel('线程数'));
       card.append(
         segmented(
-          [4, 8, 16, 32].map((n) => ({ label: n + ' 线程', value: String(n) })),
+          [4, 8, 16, 32, 64].map((n) => ({ label: n + ' 线程', value: String(n) })),
           String(settings().threads || 8),
           (v) => setSetting('threads', v)
         )
       );
       card.append(el('div', 'divider'));
       card.append(sectionLabel('保存目录'));
+      const dirRow = el('div', 'row');
       const input = el('input', 'input');
       input.placeholder = '留空使用系统临时目录';
       input.value = String(view.saveDir || settings().save_dir || '');
       input.addEventListener('change', () => {
         setSetting('save_dir', input.value.trim());
       });
-      card.append(input);
+      dirRow.append(input);
+      const pickBtn = button('选择…', 'btn btn-sm btn-outline', async () => {
+        try {
+          let picked = null;
+          // 优先用 Tauri dialog 插件；不可用则走后端 PowerShell 目录选择
+          if (window.__TAURI__ && window.__TAURI__.dialog && window.__TAURI__.dialog.open) {
+            picked = await window.__TAURI__.dialog.open({ directory: true, multiple: false });
+          } else {
+            picked = await invoke('pick_directory');
+          }
+          if (picked) {
+            input.value = String(picked);
+            await setSetting('save_dir', String(picked));
+            toast('保存目录已更新', 'success');
+          }
+        } catch (err) {
+          toast('选择目录失败：' + errText(err), 'error');
+        }
+      });
+      dirRow.append(pickBtn);
+      card.append(dirRow);
       card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
+      card.append(el('div', 'divider'));
+      card.append(sectionLabel('下载引擎（aria2 / gopeed）'));
+      ['aria2', 'gopeed'].forEach((engine) => {
+        const st = view.engine[engine] || {};
+        const row = el('div', 'list-row');
+        const main = el('div', 'list-row-main');
+        main.append(el('div', 'list-row-title', engine));
+        let sub = st.installed ? '已安装' + (st.version ? ' v' + st.version : '') : '未安装';
+        if (st.running) sub += ' · 运行中';
+        main.append(el('div', 'list-row-sub', sub));
+        row.append(main);
+        const actions = el('div', 'row');
+        const busyKey = engine + ':prepare';
+        if (!st.installed) {
+          const b = button(view.busy[busyKey] ? '准备中…' : '一键准备', 'btn btn-sm', () => engineAction(engine, 'prepare'));
+          if (view.busy[busyKey]) b.disabled = true;
+          actions.append(b);
+        } else if (st.running) {
+          actions.append(button('停止', 'btn btn-sm btn-outline', () => engineAction(engine, 'stop')));
+        } else {
+          actions.append(button('启动', 'btn btn-sm', () => engineAction(engine, 'start')));
+        }
+        row.append(actions);
+        card.append(row);
+      });
+      card.append(el('div', 'hint', '未安装的引擎可一键从 GitHub 下载部署；已安装也可直接选用。'));
     } else if (sectionId === 'network') {
       card.append(sectionLabel('GitHub 镜像前缀'));
       const mirror = el('input', 'input');
@@ -296,45 +344,12 @@ const SETTINGS = (() => {
       card.append(sectionLabel('数据目录'));
       card.append(el('div', 'hint', '任务与账号数据保存在：'));
       card.append(el('div', 'list-row-sub', '%LOCALAPPDATA%\\yunx-rs\\（tasks.json / accounts.json / settings.json）'));
+      card.append(button('打开数据目录', 'btn btn-sm btn-outline', () => {
+        invoke('open_data_dir').catch((err) => toast('打开失败：' + errText(err), 'error'));
+      }));
       card.append(el('div', 'divider'));
       card.append(sectionLabel('任务数据'));
       card.append(el('div', 'hint', '下载任务在「下载」页管理：可暂停、继续、重试、删除（删除不影响已保存的文件）。'));
-    } else if (sectionId === 'general') {
-      card.append(sectionLabel('下载引擎（aria2 / gopeed）'));
-      ['aria2', 'gopeed'].forEach((engine) => {
-        const st = view.engine[engine] || {};
-        const row = el('div', 'list-row');
-        const main = el('div', 'list-row-main');
-        main.append(el('div', 'list-row-title', engine));
-        let sub = st.installed ? '已安装' + (st.version ? ' v' + st.version : '') : '未安装';
-        if (st.running) sub += ' · 运行中';
-        main.append(el('div', 'list-row-sub', sub));
-        row.append(main);
-        const actions = el('div', 'row');
-        const busyKey = engine + ':prepare';
-        if (!st.installed) {
-          const b = button(view.busy[busyKey] ? '准备中…' : '一键准备', 'btn btn-sm', () => engineAction(engine, 'prepare'));
-          if (view.busy[busyKey]) b.disabled = true;
-          actions.append(b);
-        } else if (st.running) {
-          actions.append(button('停止', 'btn btn-sm btn-outline', () => engineAction(engine, 'stop')));
-        } else {
-          actions.append(button('启动', 'btn btn-sm', () => engineAction(engine, 'start')));
-        }
-        row.append(actions);
-        card.append(row);
-      });
-      card.append(el('div', 'hint', '未安装的引擎可一键从 GitHub 下载部署；已安装也可在下载页直接选用。'));
-      card.append(el('div', 'divider'));
-      card.append(sectionLabel('关于'));
-      const aboutRow = el('div', 'list-row clickable');
-      const main = el('div', 'list-row-main');
-      main.append(el('div', 'list-row-title', '关于云析 RS'));
-      main.append(el('div', 'list-row-sub', '版本与更新'));
-      aboutRow.append(main);
-      aboutRow.append(el('div', 'settings-arrow', '›'));
-      aboutRow.addEventListener('click', () => router.go('about'));
-      card.append(aboutRow);
     }
   }
 
