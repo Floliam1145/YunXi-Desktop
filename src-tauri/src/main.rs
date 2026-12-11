@@ -458,7 +458,7 @@ async fn login_start(
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
     let win = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(parsed))
         .title(format!("登录 - {platform}"))
-        .inner_size(480.0, 720.0)
+        .inner_size(980.0, 740.0) // 浏览器级别尺寸，登录页完整显示
         .decorations(true) // 显式系统标题栏（用户可用 X 关闭）
         .center()
         .focused(true)
