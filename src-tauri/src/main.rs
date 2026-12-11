@@ -720,19 +720,13 @@ async fn login_start(
                         let current = size.to_logical::<f64>(scale);
                         let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
                         if needs_grow {
-                        // ① 网页与顶栏先一步设置为最终尺寸（WebView 渲染一次；此时被小窗口裁剪，
-                        //    只露出左上角内容）——之后窗口放大只是「拉开帷幕」露出已渲染内容，
-                        //    WebView 全程不做 resize，所以没有逐帧重绘的黑边。
+                        // ① 展开期间把登录页移出屏幕：窗口只显示主界面黑罩（纯黑场），
+                        //    WebView2 完全不做 resize 重绘 —— 彻底消除展开瞬间的闪白。
                         if let Some(page) = handle.get_webview("login-webview") {
-                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
-                            let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
+                            let _ = page.set_position(tauri::LogicalPosition::new(-20000.0, -20000.0));
                         }
-                        if let Some(bar) = handle.get_webview("login-bar") {
-                            let _ = bar.set_size(tauri::LogicalSize::new(LOGIN_W, 44.0));
-                        }
-                        // ② 页面加载全程有黑罩（初始化脚本注入），窗口直接黑场中展开
-                        std::thread::sleep(std::time::Duration::from_millis(60));
-                        // ③ 窗口展开（黑场中进行，无黑边无闪烁）
+                        std::thread::sleep(std::time::Duration::from_millis(40));
+                        // ② 窗口在黑场中展开（ease-out，约 340ms）
                         let _ = win.set_background_color(Some(tauri::window::Color(11, 10, 15, 255)));
                         animate_window_size(
                             win.clone(),
@@ -741,6 +735,12 @@ async fn login_start(
                             340,
                         );
                         let _ = win.set_background_color(None);
+                        // ③ 登录页移回全尺寸并就位（此时页面内黑罩仍覆盖，无缝衔接）
+                        if let Some(page) = handle.get_webview("login-webview") {
+                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
+                            let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(30));
                         // ④ 黑场淡出 + 顶栏从上方滑出（高度 0 → 44 逐帧展开）
                         if let Some(page_wv) = handle.get_webview("login-webview") {
                             let _ = page_wv.eval(

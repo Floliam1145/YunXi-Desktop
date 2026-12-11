@@ -11,6 +11,13 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+
+/// Windows：子进程不弹黑色控制台窗口
+#[cfg(target_os = "windows")]
+fn hide_console(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000) // CREATE_NO_WINDOW
+}
 use std::time::Duration;
 
 /// 一个正在跑的 aria2 实例（本进程拉起的，drop 时杀掉）。
@@ -98,7 +105,10 @@ impl Aria2 {
         let download_dir = data_dir_join("aria2", "downloads");
         std::fs::create_dir_all(&download_dir).ok();
 
-        let child = Command::new(&exe)
+        let mut cmd = Command::new(&exe);
+        #[cfg(target_os = "windows")]
+        hide_console(&mut cmd);
+        let child = cmd
             .args([
                 "--enable-rpc",
                 "--rpc-listen-all=false",
@@ -167,12 +177,30 @@ impl Aria2 {
         headers: &[(String, String)],
         dir: Option<&Path>,
     ) -> Result<String> {
+        self.add_uri_with_threads(url, file_name, headers, dir, 0).await
+    }
+
+    /// 同 add_uri，但带线程数：映射为 aria2 的 `split`（aria2 仅支持 1~16）。
+    pub async fn add_uri_with_threads(
+        &self,
+        url: &str,
+        file_name: &str,
+        headers: &[(String, String)],
+        dir: Option<&Path>,
+        threads: u32,
+    ) -> Result<String> {
         let mut options = serde_json::Map::new();
         if let Some(dir) = dir {
             options.insert("dir".into(), json!(dir.to_string_lossy()));
         }
         if !file_name.is_empty() {
             options.insert("out".into(), json!(file_name));
+        }
+        if threads > 0 {
+            let split = threads.clamp(1, 16);
+            options.insert("split".into(), json!(split));
+            options.insert("max-connection-per-server".into(), json!(split));
+            options.insert("min-split-size".into(), json!("1M"));
         }
         let mut header_lines: Vec<Value> = Vec::new();
         for (raw_name, raw_value) in headers {

@@ -11,6 +11,13 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+
+/// Windows：子进程不弹黑色控制台窗口
+#[cfg(target_os = "windows")]
+fn hide_console(cmd: &mut Command) -> &mut Command {
+    use std::os::windows::process::CommandExt;
+    cmd.creation_flags(0x08000000) // CREATE_NO_WINDOW
+}
 use std::time::Duration;
 
 pub struct Gopeed {
@@ -76,7 +83,10 @@ impl Gopeed {
             .join("gopeed")
             .join("storage");
         std::fs::create_dir_all(&storage).ok();
-        let child = Command::new(&exe)
+        let mut cmd = Command::new(&exe);
+        #[cfg(target_os = "windows")]
+        hide_console(&mut cmd);
+        let child = cmd
             .args([
                 "-A",
                 "127.0.0.1",
@@ -131,6 +141,18 @@ impl Gopeed {
         headers: &[(String, String)],
         dir: Option<&std::path::Path>,
     ) -> Result<String> {
+        self.add_task_with_threads(url, file_name, headers, dir, 0).await
+    }
+
+    /// 同 add_task，但带线程数（gopeed 的 opts.threads，范围 1~256）。
+    pub async fn add_task_with_threads(
+        &self,
+        url: &str,
+        file_name: &str,
+        headers: &[(String, String)],
+        dir: Option<&std::path::Path>,
+        threads: u32,
+    ) -> Result<String> {
         let mut header_map = serde_json::Map::new();
         for (k, v) in headers {
             header_map.insert(k.clone(), json!(v));
@@ -141,6 +163,9 @@ impl Gopeed {
         }
         if let Some(dir) = dir {
             opts.insert("path".into(), json!(dir.to_string_lossy()));
+        }
+        if threads > 0 {
+            opts.insert("threads".into(), json!(threads.clamp(1, 256)));
         }
         let body = json!({
             "req": { "url": url, "extra": { "method": "GET", "header": header_map } },

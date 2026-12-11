@@ -841,7 +841,13 @@ async fn aria2_transfer(mgr: &TaskManager, rec: &TaskRecord, seq: u64) -> Result
         anyhow::Error::new(EngineUnavailable(format!("aria2 引擎不可用：{e:#}")))
     })?;
     let gid = engine
-        .add_uri(&rec.data.task.url, &flat, &rec.data.headers, Some(&dir))
+        .add_uri_with_threads(
+            &rec.data.task.url,
+            &flat,
+            &rec.data.headers,
+            Some(&dir),
+            rec.data.threads,
+        )
         .await
         .context("提交任务到 aria2 失败")?;
     eprintln!("[tasks] 任务 {id} 已提交 aria2 gid={gid}");
@@ -885,7 +891,13 @@ async fn gopeed_transfer(mgr: &TaskManager, rec: &TaskRecord, seq: u64) -> Resul
         anyhow::Error::new(EngineUnavailable(format!("gopeed 引擎不可用：{e:#}")))
     })?;
     let external_id = engine
-        .add_task(&rec.data.task.url, &flat, &rec.data.headers, Some(&dir))
+        .add_task_with_threads(
+            &rec.data.task.url,
+            &flat,
+            &rec.data.headers,
+            Some(&dir),
+            rec.data.threads,
+        )
         .await
         .context("提交任务到 gopeed 失败")?;
     eprintln!("[tasks] 任务 {id} 已提交 gopeed taskId={external_id}");
