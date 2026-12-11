@@ -36,7 +36,7 @@ const DEFAULT_SETTINGS = {
 const PAGE_LABELS = {
   resolve: '解析',
   download: '下载',
-  cloud: '云盘',
+  cloud: '账号',
   settings: '设置',
   about: '关于',
 };

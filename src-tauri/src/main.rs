@@ -606,7 +606,7 @@ fn main() {
     // 云盘页（含账号面板）与设置页二级菜单
     window.Yunx.router.go('cloud');
     await new Promise(r => setTimeout(r, 1500));
-    const cloudText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const cloudText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 320);
     window.Yunx.router.go('settings');
     await new Promise(r => setTimeout(r, 800));
     // 点击一级分区「下载」进入二级

@@ -1413,3 +1413,14 @@ button:focus:not(:focus-visible) {
 .settings-entry { cursor: pointer; }
 .settings-entry:hover { background: color-mix(in srgb, var(--primary) 8%, var(--surface2)); }
 .settings-arrow { font-size: 20px; color: var(--variant, #CAC4D0); padding: 0 6px; }
+
+/* ===== 账号页「…」下拉菜单 ===== */
+.relative { position: relative; }
+.dropdown-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+  background: var(--surface2); border: 1px solid #49454F; border-radius: 12px;
+  padding: 6px; display: flex; flex-direction: column; gap: 2px; min-width: 140px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.dropdown-item { background: transparent; border: 0; color: var(--on); text-align: left;
+  padding: 8px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.dropdown-item:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.dropdown-item.danger { color: #F2B8B5; }
