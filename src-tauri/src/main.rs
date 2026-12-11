@@ -50,9 +50,21 @@ async fn download(url: String, file_name: String, headers: Vec<(String, String)>
     Ok(path.to_string_lossy().to_string())
 }
 
+/// 前端联调自检：前端加载后 invoke 一次，后端收到即打印日志，
+/// 证明「前端 JS → invoke → Rust command」整条链路通了。
+#[tauri::command]
+fn ping() -> String {
+    eprintln!("[tauri] ping invoked from frontend");
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
 fn main() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![quark_list, github_parse, download])
+        .setup(|_app| {
+            eprintln!("[tauri] setup complete, window created");
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![quark_list, github_parse, download, ping])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

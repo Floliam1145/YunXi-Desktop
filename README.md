@@ -76,6 +76,9 @@ src/          静态前端（无构建步骤）
 - **transfer 补全**：4/4 找文件加重试（转存完成后列表有秒级延迟）；新增可选第 6 参 `[save_dir]`，
   给了就直接 `fetch` 下载落盘，一条命令走完「转存 → 取链 → 拉数据」闭环。
 - **单元测试**：`parse_share_url` 4 例 + `github::parse` 4 例，`cargo test -p yunx-core` 8/8 通过。
+- **前端联调打通**：Tauri v2 默认不注入 `window.__TAURI__`，此前前端根本拿不到 `invoke`
+  （配 `app.withGlobalTauri: true` 才暴露）。另加 `ping` command 自检：前端加载即 invoke 一次，
+  后端日志 `[tauri] ping invoked from frontend` 即证明「JS → invoke → Rust」整条链路通。
 
 ### 下一个断点（真实验证，需要登录 Cookie）
 

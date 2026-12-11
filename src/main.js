@@ -68,3 +68,18 @@ function renderQuark(files) {
 }
 
 $('go').onclick = parse;
+
+// 启动自检：前端加载后 ping 一次后端，证明 JS → invoke → Rust 链路可用
+(async () => {
+  if (!invoke) {
+    setErr('未检测到 Tauri 运行时（请用桌面版打开）');
+    $('go').disabled = true;
+    return;
+  }
+  try {
+    const v = await invoke('ping');
+    setStatus('后端已连接 v' + v);
+  } catch (e) {
+    setErr('后端连接失败: ' + String(e));
+  }
+})();
