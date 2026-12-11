@@ -51,7 +51,7 @@ impl VideoPlatform {
 /// 按链接识别视频平台。
 pub fn detect(url: &str) -> Option<VideoPlatform> {
     let u = url.trim().to_lowercase();
-    if u.contains("bilibili.com") || u.contains("b23.tv") {
+    if u.contains("bilibili.com") || u.contains("b23.tv") || u.contains("bili2233.cn") {
         Some(VideoPlatform::Bilibili)
     } else if u.contains("acfun.cn") {
         Some(VideoPlatform::AcFun)

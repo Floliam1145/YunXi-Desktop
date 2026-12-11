@@ -19,6 +19,12 @@ Kotlin 版功能完整、持续可用；本仓用 Rust 重写以缩小体积、�
 - [x] 上传（夸克 OSS 分片）、HLS(m3u8) 下载
 - [x] 更新检查（设置/关于页）
 
+**视频平台解析（与 Kotlin 原版对齐）**
+- [x] 7 个平台：哔哩哔哩 / AcFun / 抖音 / 快手 / 微博 / 小红书 / Pixiv
+- [x] 统一入口：粘贴视频链接自动识别 → 标题/作者/封面/多条清晰度流/图集
+- [x] 视频流下载（m3u8 走 HLS、mp4 走分片）、图集下载（带防盗链 Referer）
+- [x] 真实实测：B站（BV/av/b23 短链）与 AcFun 匿名解析通过
+
 **核心链路**
 - [x] Cargo workspace：`yunx-core`（lib，解析/下载）+ `yunx-core` bin `yunx`（CLI）+ `src-tauri`（Tauri 壳）
 - [x] GitHub 直链解析（releases / raw / blob→raw）与下载
