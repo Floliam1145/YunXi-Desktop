@@ -698,7 +698,7 @@ async fn login_start(
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
     const LOGIN_W: f64 = 1280.0;
     const LOGIN_H: f64 = 720.0;
-    let veil_script = r#"(function(){function addVeil(){if(document.getElementById('yunx-veil'))return;var v=document.createElement('div');v.id='yunx-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';if(document.documentElement){document.documentElement.appendChild(v);}else{document.addEventListener('DOMContentLoaded',function(){if(!document.getElementById('yunx-veil')){document.documentElement.appendChild(v);}},{once:true});}}addVeil();})();"#;
+    let veil_script = r#"(function(){ if (window.top !== window) { return; } function addVeil(){if(document.getElementById('yunx-veil'))return;var v=document.createElement('div');v.id='yunx-veil';v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';if(document.documentElement){document.documentElement.appendChild(v);}else{document.addEventListener('DOMContentLoaded',function(){if(!document.getElementById('yunx-veil')){document.documentElement.appendChild(v);}},{once:true});}}addVeil();})();"#;
     let page = tauri::webview::WebviewBuilder::new(
         "login-webview",
         tauri::WebviewUrl::External(parsed),
