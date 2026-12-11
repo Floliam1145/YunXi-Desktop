@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 /// Windows：子进程不弹黑色控制台窗口
 #[cfg(target_os = "windows")]
@@ -94,7 +95,34 @@ fn random_secret() -> String {
     format!("{:x}{:x}", std::process::id(), nanos)
 }
 
+/// 进程内共享的引擎实例：首次使用时启动，之后所有任务复用（省掉每个任务 1~2 秒冷启动）。
+static SHARED: std::sync::OnceLock<tokio::sync::Mutex<Option<Arc<Aria2>>>> =
+    std::sync::OnceLock::new();
+
 impl Aria2 {
+    /// 取共享实例（惰性启动）。
+    pub async fn shared() -> anyhow::Result<Arc<Aria2>> {
+        let cell = SHARED.get_or_init(|| tokio::sync::Mutex::new(None));
+        let mut guard = cell.lock().await;
+        if let Some(engine) = guard.as_ref() {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Aria2::start().await?);
+        *guard = Some(engine.clone());
+        Ok(engine)
+    }
+
+    /// 应用退出时关闭共享实例（避免留下孤儿进程）。
+    pub async fn shutdown_shared() {
+        if let Some(cell) = SHARED.get() {
+            let mut guard = cell.lock().await;
+            if let Some(engine) = guard.take() {
+                // 等待其它任务释放引用后 Drop 会 kill 子进程
+                drop(engine);
+            }
+        }
+    }
+
     /// 启动本机 aria2c（随机端口 + 随机 secret），等待 RPC 就绪（最多约 10 秒）。
     pub async fn start() -> Result<Aria2> {
         let exe = find_exe().context(

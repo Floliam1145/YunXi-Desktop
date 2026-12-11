@@ -11,6 +11,7 @@ use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 /// Windows：子进程不弹黑色控制台窗口
 #[cfg(target_os = "windows")]
@@ -69,7 +70,33 @@ fn free_port() -> Result<u16> {
     Ok(listener.local_addr()?.port())
 }
 
+/// 进程内共享的引擎实例：首次使用时启动，之后所有任务复用。
+static SHARED: std::sync::OnceLock<tokio::sync::Mutex<Option<Arc<Gopeed>>>> =
+    std::sync::OnceLock::new();
+
 impl Gopeed {
+    /// 取共享实例（惰性启动）。
+    pub async fn shared() -> anyhow::Result<Arc<Gopeed>> {
+        let cell = SHARED.get_or_init(|| tokio::sync::Mutex::new(None));
+        let mut guard = cell.lock().await;
+        if let Some(engine) = guard.as_ref() {
+            return Ok(engine.clone());
+        }
+        let engine = Arc::new(Gopeed::start().await?);
+        *guard = Some(engine.clone());
+        Ok(engine)
+    }
+
+    /// 应用退出时关闭共享实例。
+    pub async fn shutdown_shared() {
+        if let Some(cell) = SHARED.get() {
+            let mut guard = cell.lock().await;
+            if let Some(engine) = guard.take() {
+                drop(engine);
+            }
+        }
+    }
+
     /// 启动本机 Gopeed（随机端口 + 独立存储目录），等待 REST 就绪（最多约 30 秒）。
     pub async fn start() -> Result<Gopeed> {
         let exe = find_exe().context(

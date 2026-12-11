@@ -186,7 +186,7 @@ async fn pan_download_url(
     };
     let _ = std::fs::create_dir_all(&dir);
     if use_aria2 {
-        let aria = yunx_core::aria2::Aria2::start()
+        let aria = yunx_core::aria2::Aria2::shared()
             .await
             .map_err(|e| e.to_string())?;
         let gid = aria
@@ -251,7 +251,7 @@ async fn pan_download(
         std::path::PathBuf::from(save_dir.trim())
     };
     let path = if use_aria2 {
-        let aria = yunx_core::aria2::Aria2::start()
+        let aria = yunx_core::aria2::Aria2::shared()
             .await
             .map_err(|e| e.to_string())?;
         let gid = aria
@@ -1427,6 +1427,15 @@ fn main() {
             ping,
             selftest_report
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_, event| {
+            // 退出时关闭常驻引擎，避免留下孤儿进程
+            if let tauri::RunEvent::Exit = event {
+                tauri::async_runtime::block_on(async {
+                    yunx_core::aria2::Aria2::shutdown_shared().await;
+                    yunx_core::gopeed::Gopeed::shutdown_shared().await;
+                });
+            }
+        });
 }

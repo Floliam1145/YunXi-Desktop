@@ -837,7 +837,7 @@ async fn aria2_transfer(mgr: &TaskManager, rec: &TaskRecord, seq: u64) -> Result
         .with_context(|| format!("创建保存目录失败：{}", dir.display()))?;
     let flat = flat_file_name(&rec.data.task.name);
 
-    let engine = aria2::Aria2::start().await.map_err(|e| {
+    let engine = aria2::Aria2::shared().await.map_err(|e| {
         anyhow::Error::new(EngineUnavailable(format!("aria2 引擎不可用：{e:#}")))
     })?;
     let gid = engine
@@ -887,7 +887,7 @@ async fn gopeed_transfer(mgr: &TaskManager, rec: &TaskRecord, seq: u64) -> Resul
         .with_context(|| format!("创建保存目录失败：{}", dir.display()))?;
     let flat = flat_file_name(&rec.data.task.name);
 
-    let engine = gopeed::Gopeed::start().await.map_err(|e| {
+    let engine = gopeed::Gopeed::shared().await.map_err(|e| {
         anyhow::Error::new(EngineUnavailable(format!("gopeed 引擎不可用：{e:#}")))
     })?;
     let external_id = engine
