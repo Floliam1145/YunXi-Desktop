@@ -45,6 +45,7 @@ const ACCOUNTS = (() => {
     selected: null,
     stack: [],
     files: [],
+    search: '',
     loading: false,
     dirLoading: false,
     error: '',
@@ -174,6 +175,7 @@ const ACCOUNTS = (() => {
   }
 
   function backToList() {
+    view.search = '';
     view.mode = 'list';
     view.selected = null;
     view.stack = [];
@@ -183,10 +185,12 @@ const ACCOUNTS = (() => {
   }
 
   function enterDir(file) {
+    view.search = '';
     view.stack.push({ fid: String(file.fid), name: String(file.file_name || '未命名') });
     loadDir(view.stack[view.stack.length - 1].fid);
   }
   function goUp() {
+    view.search = '';
     if (!view.stack.length) return;
     view.stack.pop();
     loadDir(currentDirToken());
@@ -946,6 +950,20 @@ const ACCOUNTS = (() => {
     if (view.stack.length) crumbs.append(button('↑ 上级', 'btn btn-ghost btn-xs', goUp));
     host.append(crumbs);
 
+    // 搜索框（过滤当前目录的文件名）
+    const searchWrap = el('div', 'search-row');
+    const searchIcon = el('span', 'search-icon');
+    searchIcon.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>';
+    const searchInput = el('input', 'input');
+    searchInput.placeholder = '搜索当前目录';
+    searchInput.value = view.search || '';
+    searchInput.addEventListener('input', () => {
+      view.search = searchInput.value;
+      render();
+    });
+    searchWrap.append(searchIcon, searchInput);
+    host.append(searchWrap);
+
     if (pendingLogin && pendingLogin.enterBrowse && pendingLogin.platform === view.selected) {
       const waitCard = el('div', 'card stack');
       waitCard.append(loadingBlock('等待登录完成…'));
@@ -961,9 +979,17 @@ const ACCOUNTS = (() => {
     } else if (!view.files.length) {
       host.append(emptyState('这个目录是空的', view.stack.length ? '点「↑ 上级」返回' : '换一个网盘试试'));
     } else {
-      const list = el('div', 'list');
-      view.files.forEach((file) => list.append(buildFileRow(file)));
-      host.append(list);
+      const keyword = String(view.search || '').trim().toLowerCase();
+      const files = keyword
+        ? view.files.filter((file) => String(file.file_name || '').toLowerCase().includes(keyword))
+        : view.files;
+      if (keyword && !files.length) {
+        host.append(emptyState('没有匹配的文件', '试试换个关键词，或清空搜索'));
+      } else {
+        const list = el('div', 'list');
+        files.forEach((file) => list.append(buildFileRow(file)));
+        host.append(list);
+      }
     }
   }
 
@@ -981,15 +1007,19 @@ const ACCOUNTS = (() => {
     row.append(main);
 
     const actions = el('div', 'row');
-    if (isDir) {
-      actions.append(button('进入', 'btn btn-sm btn-outline', () => enterDir(file)));
-    } else {
+    if (!isDir) {
       actions.append(button('下载', 'btn btn-sm', () => downloadFile(file)));
       actions.append(button('重命名', 'btn btn-sm btn-ghost', () => renameFile(file)));
     }
     actions.append(button('删除', 'btn btn-sm btn-ghost', () => deleteFile(file)));
+    // 行内按钮点击不触发整行（进入目录/下载）
+    actions.addEventListener('click', (event) => event.stopPropagation());
     row.append(actions);
-    if (isDir) row.addEventListener('click', () => enterDir(file));
+    // 整行点击：目录直接进入，文件直接下载
+    row.addEventListener('click', () => {
+      if (isDir) enterDir(file);
+      else downloadFile(file);
+    });
     return row;
   }
 

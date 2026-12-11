@@ -1485,3 +1485,8 @@ button:focus:not(:focus-visible) {
 
 /* 对话框内容区禁止水平滚动条（灰色横条） */
 .dialog-body { overflow-x: hidden; }
+
+/* 浏览页搜索框 */
+.search-row { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
+.search-row .search-icon { display: flex; color: var(--variant, #CAC4D0); flex: none; }
+.search-row .input { flex: 1 1 auto; min-width: 0; }
