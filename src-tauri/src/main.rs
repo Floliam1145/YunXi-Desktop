@@ -1298,7 +1298,20 @@ fn main() {
                             let _ = w.set_focus();
                         }
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // 退出前保存窗口尺寸（托盘退出不经过窗口 CloseRequested）
+                        if let Some(w) = app.get_webview_window("main") {
+                            let scale = w.scale_factor().unwrap_or(1.0);
+                            if let Ok(size) = w.inner_size() {
+                                let logical = size.to_logical::<f64>(scale);
+                                let mut cfg = yunx_core::settings::Settings::load();
+                                cfg.window_width = logical.width;
+                                cfg.window_height = logical.height;
+                                let _ = cfg.save();
+                            }
+                        }
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
@@ -1311,69 +1324,7 @@ fn main() {
                 })
                 .build(app)?;
 
-            if std::env::var("YUNX_SELFTEST").is_ok() {
-                let handle = app.handle().clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_secs(4));
-                    if let Some(win) = handle.get_webview_window("main") {
-                        let _ = win.eval(
-                            r#"(async () => {
-  try {
-    try {
-      await window.__TAURI__.core.invoke('account_save', { platform: 'bilibili', nickname: '垃圾测试号', cookie: 'SESSDATA=fake', accessToken: '' });
-      window.Yunx.router.go('cloud');
-      await new Promise(r => setTimeout(r, 1800));
-      const log = [];
-      let rows = Array.from(document.querySelectorAll('.list-row'));
-      let videoRow = rows.find(r => /哔哩哔哩/.test(r.innerText));
-      log.push('row=' + (!!videoRow));
-      if (videoRow) {
-        const menuBtn = videoRow.querySelector('button.icon-btn');
-        if (menuBtn) { menuBtn.click(); await new Promise(r => setTimeout(r, 600)); }
-        const menu = document.querySelector('.dropdown-menu');
-        log.push('menu=' + (menu ? Array.from(menu.querySelectorAll('button')).map(b => b.textContent).join(',') : 'none'));
-        if (menu) {
-          const quit = Array.from(menu.querySelectorAll('button')).find(b => /退出/.test(b.textContent));
-          if (quit) {
-            quit.click();
-            await new Promise(r => setTimeout(r, 1500));
-            const left = await window.__TAURI__.core.invoke('video_accounts');
-            log.push('after=' + JSON.stringify(left).slice(0, 200));
-            rows = Array.from(document.querySelectorAll('.list-row'));
-            videoRow = rows.find(r => /哔哩哔哩/.test(r.innerText));
-            log.push('uiBadge=' + (videoRow ? videoRow.innerText.replace(/\s+/g, ' ').slice(0, 50) : 'gone'));
-          }
-        }
-      }
-      await window.__TAURI__.core.invoke('selftest_report', { list: log.join(' | ').slice(0, 800), err: '' });
-    } catch (e) {
-      await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'DIAG ' + e });
-    }
-    const nav = document.querySelectorAll('[data-tab]');
-    const tabs = Array.from(nav).map(n => n.dataset.tab).join(',');
-    // 账号页与设置页二级菜单
-    window.Yunx.router.go('cloud');
-    await new Promise(r => setTimeout(r, 1500));
-    const cloudText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 320);
-    window.Yunx.router.go('settings');
-    await new Promise(r => setTimeout(r, 800));
-    // 点击一级分区「下载」进入二级
-    const entry = Array.from(document.querySelectorAll('.settings-entry')).find(n => /下载/.test(n.innerText));
-    if (entry) { entry.click(); await new Promise(r => setTimeout(r, 600)); }
-    const settingsText = (document.getElementById('page')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-    const pages = [];
-    for (const t of ['resolve','download','cloud','settings','about']) {
-      try { window.Yunx.router.go(t); await new Promise(r=>setTimeout(r,600)); pages.push(t+':'+((document.getElementById('page')?.innerText||'').replace(/\s+/g,' ').trim().slice(0,120))); } catch(e){ pages.push(t+':ERR '+e); }
-    }
-    await window.__TAURI__.core.invoke('selftest_report', { list: ('TABS['+tabs+'] CLOUD['+cloudText+'] SETTINGS2['+settingsText+'] PAGES['+pages.join(' | ')+']').slice(0,2200), err: '' });
-  } catch (e) {
-    try { await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'selftest js error: ' + e }); } catch (_) {}
-  }
-})();"#,
-                        );
-                    }
-                });
-            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
