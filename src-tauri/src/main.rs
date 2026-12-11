@@ -467,9 +467,12 @@ async fn login_start(
     close_login_webview(&app);
     let session_id = hub.start(&platform);
     let window = app.get_window("main").ok_or("主窗口不存在")?;
+    // inner_size() 是物理像素；add_child 用逻辑像素 → 必须按 DPI 缩放换算
+    let scale = window.scale_factor().unwrap_or(1.0);
     let size = window.inner_size().map_err(|e| e.to_string())?;
-    let width = size.width as f64;
-    let height = size.height as f64;
+    let logical = size.to_logical::<f64>(scale);
+    let width = logical.width;
+    let height = logical.height;
     const BAR_H: f64 = 44.0;
 
     // 顶部操作条（带「取消登录」按钮，Escape 也可取消）
@@ -659,6 +662,29 @@ fn main() {
             app.manage(mgr);
             app.manage(Arc::new(yunx_core::accounts::AccountStore::new()));
             app.manage(Arc::new(yunx_core::login::LoginHub::new()));
+
+            // 主窗口尺寸变化时，内嵌登录视图跟随（否则窗口拉伸后布局错位）
+            if let Some(main_win) = app.get_window("main") {
+                let handle = app.handle().clone();
+                main_win.on_window_event(move |event| {
+                    if let tauri::WindowEvent::Resized(size) = event {
+                        if let Some(bar) = handle.get_webview("login-bar") {
+                            let scale = handle
+                                .get_window("main")
+                                .map(|w| w.scale_factor().unwrap_or(1.0))
+                                .unwrap_or(1.0);
+                            let logical = size.to_logical::<f64>(scale);
+                            let _ = bar.set_size(tauri::LogicalSize::new(logical.width, 44.0));
+                            if let Some(page) = handle.get_webview("login-webview") {
+                                let _ = page.set_size(tauri::LogicalSize::new(
+                                    logical.width,
+                                    logical.height - 44.0,
+                                ));
+                            }
+                        }
+                    }
+                });
+            }
 
             // 系统托盘：左键显示窗口，菜单可退出
             let show_item = tauri::menu::MenuItem::with_id(app, "show", "显示窗口", true, None::<&str>)?;
