@@ -1228,12 +1228,80 @@ fn ps_message(title: &str, text: &str) {
         .status();
 }
 
+/// 美化安装窗口脚本：深色品牌风格 + 进度条，后台下载并静默安装 WebView2。
+const WEBVIEW2_UI_SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'YunXi'
+$form.ClientSize = New-Object System.Drawing.Size(540, 214)
+$form.StartPosition = 'CenterScreen'
+$form.BackColor = [System.Drawing.Color]::FromArgb(18, 16, 26)
+$form.ForeColor = [System.Drawing.Color]::White
+$form.FormBorderStyle = 'FixedSingle'
+$form.MaximizeBox = $false
+$form.MinimizeBox = $false
+$form.TopMost = $true
+
+$iconPath = Join-Path $PSScriptRoot 'app.ico'
+if (Test-Path $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {} }
+
+$title = New-Object System.Windows.Forms.Label
+$title.Text = '正在准备运行环境'
+$title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 15, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = [System.Drawing.Color]::White
+$title.AutoSize = $true
+$title.Location = New-Object System.Drawing.Point(28, 30)
+$form.Controls.Add($title)
+
+$sub = New-Object System.Windows.Forms.Label
+$sub.Text = '首次启动需要安装 WebView2 组件（约 2MB），正在自动准备，请稍候…'
+$sub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
+$sub.ForeColor = [System.Drawing.Color]::FromArgb(196, 190, 208)
+$sub.AutoSize = $false
+$sub.Size = New-Object System.Drawing.Size(484, 24)
+$sub.Location = New-Object System.Drawing.Point(30, 74)
+$form.Controls.Add($sub)
+
+$bar = New-Object System.Windows.Forms.ProgressBar
+$bar.Style = 'Marquee'
+$bar.MarqueeAnimationSpeed = 24
+$bar.Location = New-Object System.Drawing.Point(30, 120)
+$bar.Size = New-Object System.Drawing.Size(480, 12)
+$form.Controls.Add($bar)
+
+$hint = New-Object System.Windows.Forms.Label
+$hint.Text = '如弹出权限确认窗口，请点击「是」以完成安装'
+$hint.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
+$hint.ForeColor = [System.Drawing.Color]::FromArgb(150, 145, 165)
+$hint.AutoSize = $true
+$hint.Location = New-Object System.Drawing.Point(30, 152)
+$form.Controls.Add($hint)
+
+$installJob = Start-Job -ScriptBlock {
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $tmp = Join-Path $env:TEMP 'MicrosoftEdgeWebview2Setup.exe'
+    (New-Object Net.WebClient).DownloadFile('https://go.microsoft.com/fwlink/p/?LinkId=2124703', $tmp)
+    Start-Process -FilePath $tmp -ArgumentList '/silent','/install' -Verb RunAs -Wait | Out-Null
+  } catch { }
+}
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 400
+$timer.Add_Tick({
+  if (($installJob.State -eq 'Completed') -or ($installJob.State -eq 'Failed')) {
+    $timer.Stop()
+    $form.Close()
+  }
+})
+$timer.Start()
+[void]$form.ShowDialog()
+"#;
+
 /// 未安装时自动下载并静默安装 WebView2 Runtime；返回是否安装成功。
 fn ensure_webview2() -> bool {
-    if std::env::var("YUNX_FORCE_WEBVIEW2_CHECK").is_ok() && webview2_installed() {
-        // 测试用：强制走一次检查流程（已安装时也弹提示）
-        eprintln!("[webview2] force check mode");
-    }
     if std::env::var("YUNX_FAKE_WEBVIEW2_MISSING").is_ok() {
         eprintln!("[webview2] fake missing");
     } else if webview2_installed() {
@@ -1241,49 +1309,53 @@ fn ensure_webview2() -> bool {
         return true;
     }
 
-    ps_message(
-        "YunXi",
-        "检测到系统缺少 WebView2 运行环境（Microsoft Edge 组件）。\n\n点击「确定」后将自动下载并安装（约 2MB，需要联网）。",
+    // 用美化窗口脚本完成下载与安装（失败时回退到命令行方式）
+    let script_path = std::env::temp_dir().join("yunxi-webview2-setup.ps1");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let script = WEBVIEW2_UI_SCRIPT.replace(
+        "Join-Path $PSScriptRoot 'app.ico'",
+        &format!("'{}'", exe_dir.join("app.ico").to_string_lossy().replace('\\', "\\\\")),
     );
-
-    let tmp = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
-    let url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
-    eprintln!("[webview2] downloading bootstrapper...");
-    let downloaded = std::process::Command::new("curl.exe")
-        .args([
-            "-L",
-            "-s",
-            "-o",
-            tmp.to_string_lossy().as_ref(),
-            url,
-        ])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if !downloaded || !tmp.is_file() {
-        ps_message(
-            "YunXi",
-            "WebView2 下载失败，请检查网络后重试，或手动安装：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+    let mut script_bytes = vec![0xEF, 0xBB, 0xBF]; // UTF-8 BOM：PowerShell 5.1 识别中文必需
+    script_bytes.extend_from_slice(script.as_bytes());
+    if std::fs::write(&script_path, script_bytes).is_ok() {
+        eprintln!("[webview2] showing install window...");
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                script_path.to_string_lossy().as_ref(),
+            ])
+            .status();
+        let _ = std::fs::remove_file(&script_path);
+    } else {
+        // 回退：无脚本时用 curl + 静默安装
+        let tmp = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
+        let _ = std::process::Command::new("curl.exe")
+            .args(["-L", "-s", "-o", tmp.to_string_lossy().as_ref(), "https://go.microsoft.com/fwlink/p/?LinkId=2124703"])
+            .status();
+        let ps = format!(
+            "Start-Process -FilePath '{}' -ArgumentList '/silent','/install' -Verb RunAs -Wait",
+            tmp.display()
         );
-        return false;
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+            .status();
     }
-    eprintln!("[webview2] installing...");
-    // 静默安装（WebView2 安装到系统级需要管理员：RunAs 触发 UAC）
-    let ps = format!(
-        "Start-Process -FilePath '{}' -ArgumentList '/silent','/install' -Verb RunAs -Wait",
-        tmp.display()
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-        .status();
 
     if webview2_installed() {
-        ps_message("YunXi", "WebView2 运行环境安装完成，即将启动 YunXi。");
+        eprintln!("[webview2] installed after setup");
         true
     } else {
+        eprintln!("[webview2] still missing");
         ps_message(
             "YunXi",
-            "WebView2 安装未完成（可能取消了权限确认）。请稍后重试或手动安装：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+            "WebView2 安装未完成（可能取消了权限确认）。请重试或手动安装：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
         );
         false
     }
