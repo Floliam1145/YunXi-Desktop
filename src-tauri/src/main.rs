@@ -1160,11 +1160,32 @@ fn main() {
                         ));
                     }
                 }
+                // 作废启动瞬间可能排队中的 resize 防抖任务（避免用初始配置尺寸覆盖记忆值）
+                RESIZE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
             // 主窗口尺寸变化时：内嵌登录视图跟随 + 记忆尺寸（防抖）
             if let Some(main_win) = app.get_window("main") {
                 let handle = app.handle().clone();
                 main_win.on_window_event(move |event| {
+                    // 关闭窗口：立即落盘当前尺寸（防抖任务可能还没执行）
+                    if let tauri::WindowEvent::CloseRequested { .. } = event {
+                        if let Some(win) = handle.get_window("main") {
+                            let scale = win.scale_factor().unwrap_or(1.0);
+                            if let Ok(size) = win.inner_size() {
+                                let logical = size.to_logical::<f64>(scale);
+                                // 登录放大态下不记录（窗口尺寸是登录临时状态）
+                                let logging_in = LOGIN_ANIMATING
+                                    .load(std::sync::atomic::Ordering::SeqCst)
+                                    || LOGIN_ORIG_SIZE.lock().map(|g| g.is_some()).unwrap_or(false);
+                                if !logging_in {
+                                    let mut cfg = yunx_core::settings::Settings::load();
+                                    cfg.window_width = logical.width;
+                                    cfg.window_height = logical.height;
+                                    let _ = cfg.save();
+                                }
+                            }
+                        }
+                    }
                     if let tauri::WindowEvent::Resized(size) = event {
                         // 记忆窗口尺寸：登录过程（展开/缩回）不记录；防抖 600ms 后写入
                         let logging_in = LOGIN_ANIMATING.load(std::sync::atomic::Ordering::SeqCst)
