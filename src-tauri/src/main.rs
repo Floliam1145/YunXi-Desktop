@@ -11,11 +11,11 @@ struct QuarkFile {
     dir: bool,
 }
 
-/// 解析夸克分享链接，返回文件列表。
+/// 解析夸克分享链接，返回指定目录下的文件列表（pdir_fid="0" 为分享根目录）。
 #[tauri::command]
-async fn quark_list(share_url: String, cookie: String) -> Result<Vec<QuarkFile>, String> {
+async fn quark_list(share_url: String, cookie: String, pdir_fid: String) -> Result<Vec<QuarkFile>, String> {
     let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
-    let files = yunx_core::quark::list_share(&share, &cookie, "0")
+    let files = yunx_core::quark::list_share(&share, &cookie, &pdir_fid)
         .await
         .map_err(|e| e.to_string())?;
     Ok(files
@@ -77,11 +77,12 @@ async fn quark_transfer(
     app: tauri::AppHandle,
     share_url: String,
     cookie: String,
+    pdir_fid: String,
     file_index: usize,
     save_dir: String,
 ) -> Result<String, String> {
     let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
-    let (token, files) = yunx_core::quark::list_share_with_token(&share, &cookie, "0")
+    let (token, files) = yunx_core::quark::list_share_with_token(&share, &cookie, &pdir_fid)
         .await
         .map_err(|e| e.to_string())?;
     let file = files.get(file_index).ok_or("文件序号越界")?.clone();
@@ -101,7 +102,8 @@ async fn quark_transfer(
         .await
         .map_err(|e| e.to_string())?;
 
-    let task = yunx_core::quark::save_share(&share, &token, &file, "0", &sub, &cookie)
+    // pdir_fid 必须是文件在分享内所在的目录（与 list 时一致），否则 41020
+    let task = yunx_core::quark::save_share(&share, &token, &file, &pdir_fid, &sub, &cookie)
         .await
         .map_err(|e| e.to_string())?;
     let saved = yunx_core::quark::wait_save_task(&task, &cookie)
@@ -168,10 +170,18 @@ fn main() {
   try {
     document.getElementById('link').value = 'https://pan.quark.cn/s/f8ef6c3ea784';
     document.getElementById('go').click();
-    await new Promise(r => setTimeout(r, 6000));
-    const list = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
+    await new Promise(r => setTimeout(r, 5000));
+    const firstList = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
+    // 点第一个「进入」按钮，验证子目录导航
+    const enterBtn = document.querySelector('#list .file button');
+    if (enterBtn) {
+      enterBtn.click();
+      await new Promise(r => setTimeout(r, 5000));
+    }
+    const secondList = (document.getElementById('list').innerText || '').replace(/\s+/g, ' ').trim();
+    const crumb = (document.getElementById('crumb-path')?.textContent || '').trim();
     const err = (document.getElementById('err').textContent || '').trim();
-    await window.__TAURI__.core.invoke('selftest_report', { list: list.slice(0, 500), err: err.slice(0, 300) });
+    await window.__TAURI__.core.invoke('selftest_report', { list: ('ROOT[' + firstList + '] SUB[' + secondList + '] CRUMB[' + crumb + ']').slice(0, 800), err: err.slice(0, 300) });
   } catch (e) {
     try { await window.__TAURI__.core.invoke('selftest_report', { list: '', err: 'selftest js error: ' + e }); } catch (_) {}
   }

@@ -13,18 +13,11 @@ function fmtSize(n) {
 function setStatus(t) { $('status').textContent = t || ''; }
 function setErr(t) { $('err').textContent = t || ''; }
 
-// 每个文件行的进度条：按文件名映射到 DOM
-const progressByFile = new Map();
+// 目录导航状态：curPdir 当前目录 fid，dirStack 面包屑（名字栈）
+let curPdir = '0';
+const dirStack = [];
 
-function ensureBar(name) {
-  if (progressByFile.has(name)) return progressByFile.get(name);
-  const bar = document.createElement('div');
-  bar.className = 'bar';
-  bar.innerHTML = '<div class="fill"></div><span class="pct"></span>';
-  return bar;
-}
-
-async function setupProgress() {
+async function watchProgress() {
   if (!listen) return;
   await listen('download-progress', (e) => {
     const { file_name, downloaded, total } = e.payload || {};
@@ -33,7 +26,9 @@ async function setupProgress() {
     if (!row) return;
     let bar = row.querySelector('.bar');
     if (!bar) {
-      bar = ensureBar(file_name);
+      bar = document.createElement('div');
+      bar.className = 'bar';
+      bar.innerHTML = '<div class="fill"></div><span class="pct"></span>';
       row.appendChild(bar);
     }
     const fill = bar.querySelector('.fill');
@@ -50,27 +45,58 @@ async function setupProgress() {
   });
 }
 
+function currentLink() { return $('link').value.trim(); }
+function currentCookie() { return $('cookie').value.trim(); }
+
+function renderBreadcrumb() {
+  const crumb = $('crumb');
+  if (!dirStack.length) { crumb.style.display = 'none'; return; }
+  crumb.style.display = 'flex';
+  $('crumb-path').textContent = dirStack.map((d) => d.name).join(' / ');
+}
+
+async function loadDir(pdir, name) {
+  setErr('');
+  $('list').innerHTML = '';
+  $('go').disabled = true;
+  setStatus('获取文件列表…');
+  try {
+    const files = await invoke('quark_list', {
+      shareUrl: currentLink(),
+      cookie: currentCookie(),
+      pdirFid: pdir,
+    });
+    curPdir = pdir;
+    if (name) dirStack.push({ name, fid: pdir });
+    renderBreadcrumb();
+    renderQuark(files);
+    setStatus('');
+  } catch (e) {
+    setErr(String(e));
+    setStatus('');
+  } finally {
+    $('go').disabled = false;
+  }
+}
+
 async function parse() {
   setErr('');
-  const link = $('link').value.trim();
-  const cookie = $('cookie').value.trim();
+  const link = currentLink();
   if (!link) { setErr('请先粘贴链接'); return; }
   $('list').innerHTML = '';
+  dirStack.length = 0;
+  curPdir = '0';
+  renderBreadcrumb();
   $('go').disabled = true;
   try {
     if (link.includes('github.com')) {
       setStatus('解析 GitHub…');
       const f = await invoke('github_parse', { url: link });
       renderGithub(f);
-    } else {
-      setStatus('获取文件列表…');
-      const files = await invoke('quark_list', { shareUrl: link, cookie });
-      renderQuark(files);
+      setStatus('');
+      return;
     }
-    setStatus('');
-  } catch (e) {
-    setErr(String(e));
-    setStatus('');
+    await loadDir('0', '');
   } finally {
     $('go').disabled = false;
   }
@@ -96,22 +122,28 @@ function renderGithub(f) {
 }
 
 function renderQuark(files) {
-  if (!files.length) { setErr('分享里没有文件'); return; }
+  if (!files.length) { setErr('这个目录是空的'); return; }
   files.forEach((f, idx) => {
     const box = document.createElement('div');
     box.className = 'file';
     box.dataset.file = f.file_name;
     box.innerHTML = '<div><div class="name">' + f.file_name + '</div>' +
       '<div class="meta">' + (f.dir ? '目录' : fmtSize(f.size)) + '</div></div>';
-    if (!f.dir) {
+    if (f.dir) {
+      const btn = document.createElement('button');
+      btn.textContent = '进入';
+      btn.onclick = () => loadDir(f.fid, f.file_name);
+      box.appendChild(btn);
+    } else {
       const btn = document.createElement('button');
       btn.textContent = '下载';
       btn.onclick = async () => {
         btn.disabled = true; btn.textContent = '转存中…';
         try {
           const path = await invoke('quark_transfer', {
-            shareUrl: $('link').value.trim(),
-            cookie: $('cookie').value.trim(),
+            shareUrl: currentLink(),
+            cookie: currentCookie(),
+            pdirFid: curPdir,
             fileIndex: idx,
             saveDir: '',
           });
@@ -128,6 +160,13 @@ function renderQuark(files) {
 }
 
 $('go').onclick = parse;
+$('up').onclick = () => {
+  if (!dirStack.length) return;
+  dirStack.pop();
+  const pdir = dirStack.length ? dirStack[dirStack.length - 1].fid : '0';
+  renderBreadcrumb();
+  loadDir(pdir, null);
+};
 
 // 启动自检：前端加载后 ping 一次后端，证明 JS → invoke → Rust 链路可用
 (async () => {
@@ -136,7 +175,7 @@ $('go').onclick = parse;
     $('go').disabled = true;
     return;
   }
-  setupProgress();
+  watchProgress();
   try {
     const v = await invoke('ping');
     setStatus('后端已连接 v' + v);
