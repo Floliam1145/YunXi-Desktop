@@ -10,6 +10,7 @@ pub mod pan;
 pub mod pan_189;
 pub mod pan_115;
 pub mod pan_123;
+pub mod pan_lanzou;
 pub mod pan_baidu;
 pub mod pan_c139;
 pub mod pan_dispatch;

@@ -150,11 +150,19 @@ pub async fn list(url: &str, cookie: &str, pdir_fid: &str) -> Result<Vec<PanFile
                 })
                 .collect())
         }
-        other => bail!(
-            "{} 网盘的列表能力尚未接入分发（模块 {}）",
-            other.name(),
-            other.name()
-        ),
+        PanKind::Lanzou => {
+            let share = crate::pan_lanzou::parse_share_url(url)?;
+            let files = crate::pan_lanzou::list_share(&share, cookie, pdir_fid).await?;
+            Ok(files
+                .into_iter()
+                .map(|f| PanFile {
+                    fid: f.fid,
+                    name: f.file_name,
+                    size: f.size,
+                    dir: f.dir,
+                })
+                .collect())
+        }
     }
 }
 
@@ -324,6 +332,22 @@ pub async fn share_link(url: &str, cookie: &str, pdir_fid: &str, index: usize) -
             let link = crate::pan_c139::share_download_link(&share, &token, f, cookie).await?;
             Ok((file, link))
         }
-        other => bail!("{} 网盘的取链能力尚未接入分发", other.name()),
+        PanKind::Lanzou => {
+            let share = crate::pan_lanzou::parse_share_url(url)?;
+            let (token, files) =
+                crate::pan_lanzou::list_share_with_token(&share, cookie, pdir_fid).await?;
+            let f = files.get(index).ok_or_else(|| anyhow::anyhow!("文件序号越界"))?;
+            let file = PanFile {
+                fid: f.fid.clone(),
+                name: f.file_name.clone(),
+                size: f.size,
+                dir: f.dir,
+            };
+            if file.dir {
+                bail!("这是目录，请点进目录后选择文件");
+            }
+            let link = crate::pan_lanzou::share_download_link(&share, &token, f, cookie).await?;
+            Ok((file, link))
+        }
     }
 }

@@ -120,6 +120,47 @@ async fn main() -> Result<()> {
             let url = quark::share_download_link(&share, &token, file, cookie).await?;
             println!("url_len={} url_head={}", url.len(), &url[..url.len().min(80)]);
         }
+        Some("dl") => {
+            let link = args
+                .get(2)
+                .ok_or_else(|| anyhow::anyhow!("usage: yunx dl <share-url> <cookie> <pdir_fid> <index> [dir] [threads] [--aria2]"))?;
+            let cookie = args.get(3).cloned().unwrap_or_default();
+            let pdir = args.get(4).cloned().unwrap_or_else(|| "0".to_string());
+            let idx: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let save_dir = args.get(6).cloned().unwrap_or_else(|| "target/downloads".to_string());
+            let threads: usize = args.get(7).and_then(|s| s.parse().ok()).unwrap_or(8);
+            let use_aria2 = args.iter().any(|a| a == "--aria2");
+            let (file, url) = yunx_core::pan_dispatch::share_link(link, &cookie, &pdir, idx).await?;
+            println!("file={} size={} url_len={}", file.name, file.size, url.len());
+            let path = if use_aria2 {
+                let aria = yunx_core::aria2::Aria2::start().await?;
+                let gid = aria
+                    .add_uri(&url, &file.name, &[], Some(std::path::Path::new(&save_dir)))
+                    .await?;
+                loop {
+                    let st = aria.tell_status(&gid).await?;
+                    match st.status.as_str() {
+                        "complete" => break,
+                        "error" | "removed" => {
+                            anyhow::bail!("aria2 任务结束（{}）{}", st.status, st.error)
+                        }
+                        _ => {}
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                std::path::Path::new(&save_dir).join(&file.name)
+            } else {
+                download::fetch_to_file_parallel(&url, &file.name, std::path::Path::new(&save_dir), &[], threads, |p| {
+                    let pct = p
+                        .total
+                        .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
+                        .unwrap_or_default();
+                    println!("{} bytes{}", p.downloaded, pct);
+                })
+                .await?
+            };
+            println!("saved={}", path.display());
+        }
         Some("transfer") => {
             let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]"))?;
             let cookie = args.get(3).ok_or_else(|| anyhow::anyhow!("missing cookie"))?;
@@ -231,6 +272,7 @@ async fn main() -> Result<()> {
             println!("  yunx transfer <share-url> <cookie> <subdir_fid> <file_index> [save_dir]");
             println!("  yunx lsmine <cookie> [dir_fid]");
             println!("  yunx pan <share-url> [cookie] [pdir_fid]  (自动识别网盘)");
+            println!("  yunx dl <share-url> <cookie> <pdir_fid> <index> [dir] [threads] [--aria2]  (全网盘通用)");
         }
     }
     Ok(())

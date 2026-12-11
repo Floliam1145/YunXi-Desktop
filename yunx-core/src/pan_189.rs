@@ -10,7 +10,6 @@ use anyhow::{bail, Result};
 use md5::Digest;
 use serde::Deserialize;
 
-const BASE: &str = "https://api.cloud.189.cn";
 const SSO_URL: &str = "https://api.cloud.189.cn/open/oauth2/ssoH5.action";
 const SHARE_INFO_URL: &str = "https://api.cloud.189.cn/open/share/getShareInfoByCodeV2.action";
 const SHARE_LIST_URL: &str = "https://api.cloud.189.cn/open/share/listShareDir.action";

@@ -7,6 +7,8 @@
 //!   `ajaxfile.php` 取下载参数 → 下载节点 HEAD 探测直链 →（节点风控时）「验证并下载」ajax.php
 //!   → 最终 CDN 直链；
 //! - 个人盘：Cookie（ylogin + phpdisk_info）→ `mydisk.php` 取 uid/vei → `doupload.php` 系列 task。
+//! - 下载节点 / CDN 会**强制** gzip 响应（连 `Accept-Encoding: identity` 都不理会），依赖白名单里
+//!   没有 gzip 类 crate，所以文件内置一个最小 gzip/DEFLATE 解码器（stored + 固定/动态 Huffman）。
 //!
 //! 移植约定：
 //! - 不引入 regex crate（依赖白名单限制）：Kotlin 里的所有正则都用标准库字符串扫描（`find` /
@@ -15,6 +17,8 @@
 //! - `ShareToken.stoken` 在蓝奏没有服务端 token 概念，这里承载「分享页解析结果」（页面地址、
 //!   origin、是否文件夹、是否需要提取码、folder 分页参数等）的 JSON，供 `list_share_with_token` /
 //!   `share_download_link` 复用，避免重复拉分享页；解码失败会回退重新拉页面。
+//! - 蓝奏分享页有两代模板（旧模板 `var lx/fid/t/k`、新模板变量名随机 + `/fn` iframe +
+//!   `ajaxfiles.php`），两者都支持；文件夹分享的 `pdir_fid` 传子目录 fid 时会重新解析该成员分享页。
 //! - 蓝奏分享不支持「程序内转存」：`save_share` / `wait_save_task` 直接返回「不支持」，
 //!   与 Kotlin 版 `LanzouResolveRepository` 的 UnsupportedOperationException 一致。
 
@@ -98,13 +102,22 @@ pub struct ShareFile {
 
 // ---------- 内部数据结构 ----------
 
-/// 文件夹分享的分页参数（LanzouFolderParams）。
-#[derive(Debug, Clone)]
+/// 文件夹分享的分页参数。
+///
+/// 蓝奏文件夹分享有两代模板：
+/// - 旧模板：页面直接给 `var lx/fid/t/k`，接口固定为 `/filemoreajax.php`；
+/// - 新模板（2026 实测）：变量名随机（`ibavrx` 等），但 ajax 的 `data` 对象仍带
+///   `lx/fid/uid/puid/rep/t/k/up/ls`，接口地址是 `/filemoreajax.php?file=N`。
+///
+/// 两种都归一到「接口地址 + 固定字段表」，分页时再补 pwd/pg。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct FolderParams {
-    lx: String,
-    fid: String,
-    t: String,
-    k: String,
+    /// 完整的 filemoreajax 接口地址（新模板带 `?file=N`；旧模板为空则用 origin + /filemoreajax.php）
+    #[serde(default)]
+    endpoint: String,
+    /// 页面给出的固定表单字段（不含 pwd/pg）
+    #[serde(default)]
+    fields: Vec<(String, String)>,
 }
 
 /// 分享页解析结果（LanzouSharePage，去掉未使用的 html/iframeUrl 字段）。
@@ -142,15 +155,12 @@ struct PageToken {
     /// 文件 id（页面里 ajaxm/ajaxfile/ajaxfiles 的 file=N）
     #[serde(default)]
     d: String,
-    /// 文件夹分页参数
+    /// 文件夹分页接口地址
     #[serde(default)]
-    lx: String,
+    fe: String,
+    /// 文件夹分页固定字段
     #[serde(default)]
-    fid: String,
-    #[serde(default)]
-    ft: String,
-    #[serde(default)]
-    fk: String,
+    ff: Vec<(String, String)>,
 }
 
 // ---------- Web 会话：HTTP 客户端 + 按 host 的 Cookie 罐 ----------
@@ -444,7 +454,7 @@ fn tag_attrs(tag: &str) -> Vec<(String, String)> {
                 if let Some(&quote) = chars.peek() {
                     if quote == '\'' || quote == '"' {
                         chars.next();
-                        while let Some(c) = chars.next() {
+                        for c in chars.by_ref() {
                             if c == quote {
                                 break;
                             }
@@ -1159,9 +1169,7 @@ fn fixed_literal_huffman() -> &'static Huffman {
 
 fn fixed_distance_huffman() -> &'static Huffman {
     static TREE: OnceLock<Huffman> = OnceLock::new();
-    TREE.get_or_init(|| {
-        Huffman::new(&vec![5u8; 32]).expect("固定距离 Huffman 表")
-    })
+    TREE.get_or_init(|| Huffman::new(&[5u8; 32]).expect("固定距离 Huffman 表"))
 }
 
 const LENGTH_BASE: [u16; 29] = [
@@ -1358,6 +1366,53 @@ fn share_url_of(share: &ShareRef) -> String {
     }
 }
 
+/// 解析文件夹分享的分页参数（旧模板的 var lx/fid/t/k，或新模板的 ajax data 对象）。
+fn parse_folder_params(html: &str, base_url: &str, share_id: &str) -> Option<FolderParams> {
+    // 旧模板：var lx = '2'; var fid = '...'; var t = '...'; var k = '...'
+    let old_lx = js_var(html, "lx");
+    let old_t = js_var(html, "t");
+    let old_k = js_var(html, "k");
+    if let (Some(lx), Some(t), Some(k)) = (old_lx, old_t, old_k) {
+        let fid = js_var(html, "fid")
+            .filter(|value| !value.is_empty())
+            .unwrap_or_else(|| share_id.to_string());
+        if !lx.is_empty() && !fid.is_empty() {
+            return Some(FolderParams {
+                endpoint: format!("{}/filemoreajax.php", base_url.trim_end_matches('/')),
+                fields: vec![
+                    ("lx".to_string(), lx),
+                    ("fid".to_string(), fid),
+                    ("t".to_string(), t),
+                    ("k".to_string(), k),
+                ],
+            });
+        }
+    }
+    // 新模板：变量名随机（in7jvj / ibavrx / _h97tq…），但 filemoreajax 的 data 对象仍带
+    // lx/fid/uid/puid/rep/t/k/up/ls；其中 t/k 是随机变量名，靠 js_var 反查拿值。
+    let endpoint_raw = find_quoted_after_key_matching(html, "url", |value| {
+        value.contains("filemoreajax")
+    })?;
+    let data = data_objects(html).into_iter().find(|object| {
+        object.contains_key("fid") && (object.contains_key("lx") || object.contains_key("uid"))
+    })?;
+    let mut fields: Vec<(String, String)> = Vec::new();
+    for key in ["lx", "fid", "uid", "puid", "rep", "t", "k", "up", "ls"] {
+        if let Some(value) = data.get(key) {
+            if !value.trim().is_empty() {
+                fields.push((key.to_string(), value.clone()));
+            }
+        }
+    }
+    if !fields.iter().any(|(key, _)| key == "fid") || !fields.iter().any(|(key, _)| key == "lx") {
+        return None;
+    }
+    Some(FolderParams {
+        endpoint: absolutize(base_url, &endpoint_raw),
+        fields,
+    })
+}
+
 /// 解析分享页 HTML（对齐 Kotlin resolveShare 的字段提取逻辑）。
 fn parse_share_page(share_url: &str, html: &str) -> LanzouSharePage {
     let base_url = origin_of(share_url).unwrap_or_else(|| DEFAULT_SHARE_HOST.to_string());
@@ -1380,16 +1435,7 @@ fn parse_share_page(share_url: &str, html: &str) -> LanzouSharePage {
     let file_id = find_file_id(html).unwrap_or_default();
     let share_id = share_id_of(share_url);
     let folder = if is_folder {
-        let lx = js_var(html, "lx");
-        let fid = js_var(html, "fid")
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| share_id.clone());
-        let t = js_var(html, "t");
-        let k = js_var(html, "k");
-        match (lx, t, k) {
-            (Some(lx), Some(t), Some(k)) => Some(FolderParams { lx, fid, t, k }),
-            _ => None,
-        }
+        parse_folder_params(html, &base_url, &share_id)
     } else {
         None
     };
@@ -1424,19 +1470,9 @@ async fn resolve_share_page(web: &Web, share: &ShareRef) -> Result<LanzouSharePa
 }
 
 fn token_from_page(page: &LanzouSharePage) -> ShareToken {
-    let (lx, fid, ft, fk) = match &page.folder {
-        Some(folder) => (
-            folder.lx.clone(),
-            folder.fid.clone(),
-            folder.t.clone(),
-            folder.k.clone(),
-        ),
-        None => (
-            String::new(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ),
+    let (folder_endpoint, folder_fields) = match &page.folder {
+        Some(folder) => (folder.endpoint.clone(), folder.fields.clone()),
+        None => (String::new(), Vec::new()),
     };
     let single_fid = page
         .single_file
@@ -1452,10 +1488,8 @@ fn token_from_page(page: &LanzouSharePage) -> ShareToken {
         ss: page.single_file.as_ref().map(|file| file.size).unwrap_or(0),
         sf: single_fid.clone(),
         d: page.file_id.clone(),
-        lx,
-        fid,
-        ft,
-        fk,
+        fe: folder_endpoint,
+        ff: folder_fields,
     };
     let stoken = serde_json::to_string(&page_token).unwrap_or_default();
     let first_fid = if !single_fid.is_empty() {
@@ -1463,7 +1497,13 @@ fn token_from_page(page: &LanzouSharePage) -> ShareToken {
     } else {
         page.folder
             .as_ref()
-            .map(|folder| folder.fid.clone())
+            .and_then(|folder| {
+                folder
+                    .fields
+                    .iter()
+                    .find(|(key, _)| key == "fid")
+                    .map(|(_, value)| value.clone())
+            })
             .unwrap_or_default()
     };
     ShareToken {
@@ -1478,12 +1518,10 @@ fn page_from_token(stoken: &str) -> Option<LanzouSharePage> {
     if token.u.is_empty() {
         return None;
     }
-    let folder = if !token.lx.is_empty() && !token.ft.is_empty() && !token.fk.is_empty() {
+    let folder = if !token.ff.is_empty() {
         Some(FolderParams {
-            lx: token.lx.clone(),
-            fid: token.fid.clone(),
-            t: token.ft.clone(),
-            k: token.fk.clone(),
+            endpoint: token.fe.clone(),
+            fields: token.ff.clone(),
         })
     } else {
         None
@@ -1609,15 +1647,17 @@ pub async fn share_token(share: &ShareRef, _cookie: &str) -> Result<ShareToken> 
 /// 列分享目录 + 配套 token。
 ///
 /// - 单文件分享：返回 `single_file` 一项；
-/// - 文件夹分享：走 `filemoreajax.php` 分页（`pdir_fid` 不参与：蓝奏文件夹分享的分页接口
-///   只认分享页里的 lx/fid/t/k，嵌套目录需要成员自己的地址，见 `ShareFile.share_fid_token`）。
+/// - 文件夹分享：走 `filemoreajax.php` 分页；
+/// - 子目录：蓝奏的子文件夹本身是另一个 `bXXXX` 分享，`pdir_fid` 传子目录 fid 时会重新解析
+///   该成员分享页再列它（Kotlin 版 listShareFolder 的 dirFid 参数未实现，这里是补全）。
 pub async fn list_share_with_token(
     share: &ShareRef,
     _cookie: &str,
-    _pdir_fid: &str,
+    pdir_fid: &str,
 ) -> Result<(ShareToken, Vec<ShareFile>)> {
     let web = Web::new()?;
-    let page = resolve_share_page(&web, share).await?;
+    let target = nested_share_ref(share, pdir_fid);
+    let page = resolve_share_page(&web, &target).await?;
     let passcode = share.passcode.trim().to_string();
     if page.needs_pwd && passcode.is_empty() {
         bail!("此蓝奏分享需要提取码，请填写后重新解析");
@@ -1634,6 +1674,26 @@ pub async fn list_share_with_token(
         }
     }
     Ok((token, files))
+}
+
+/// `pdir_fid` 非空且不是根目录时，视作「子文件夹的 bXXXX 分享 id」重新解析（蓝奏的嵌套目录
+/// 只能靠成员自己的分享页进入）。空串 / 0 / -1 / root / 与自身相同都回退到原分享。
+fn nested_share_ref(share: &ShareRef, pdir_fid: &str) -> ShareRef {
+    let raw = pdir_fid.trim();
+    let raw = raw.strip_prefix(FOLDER_PREFIX).unwrap_or(raw).trim();
+    if raw.is_empty()
+        || raw == "0"
+        || raw == ROOT_FOLDER_ID
+        || raw.eq_ignore_ascii_case("root")
+        || raw == share.pwd_id.trim()
+        || !raw.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        return share.clone();
+    }
+    ShareRef {
+        pwd_id: raw.to_string(),
+        passcode: share.passcode.clone(),
+    }
 }
 
 /// 只要列表，丢弃 token。
@@ -1655,6 +1715,9 @@ pub async fn share_download_link(
     file: &ShareFile,
     _cookie: &str,
 ) -> Result<String> {
+    if file.dir {
+        bail!("蓝奏文件夹不支持直接下载，请先进入目录后选择文件");
+    }
     let web = Web::new()?;
     let page = match page_from_token(&token.stoken) {
         Some(page) => page,
@@ -1674,7 +1737,11 @@ async fn list_folder_files(
         .folder
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("蓝奏分享分页异常，请重试"))?;
-    let url = format!("{}/filemoreajax.php", page.base_url.trim_end_matches('/'));
+    let url = if params.endpoint.trim().is_empty() {
+        format!("{}/filemoreajax.php", page.base_url.trim_end_matches('/'))
+    } else {
+        params.endpoint.clone()
+    };
     let mut all: Vec<ShareFile> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut pg = 1usize;
@@ -1690,15 +1757,15 @@ async fn list_folder_files(
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
         let pg_text = pg.to_string();
-        let fields: [(&str, &str); 6] = [
-            ("lx", params.lx.as_str()),
-            ("fid", params.fid.as_str()),
-            ("t", params.t.as_str()),
-            ("k", params.k.as_str()),
-            ("pwd", passcode),
-            ("pg", pg_text.as_str()),
-        ];
-        let body = match form_post(web, &url, &fields, &page.share_url, &page.base_url, None).await {
+        let mut fields: Vec<(String, String)> = params.fields.clone();
+        fields.push(("pwd".to_string(), passcode.to_string()));
+        fields.push(("pg".to_string(), pg_text));
+        let field_refs: Vec<(&str, &str)> = fields
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let body = match form_post(web, &url, &field_refs, &page.share_url, &page.base_url, None).await
+        {
             Ok(value) => value,
             Err(_) => {
                 retries += 1;
@@ -1732,33 +1799,47 @@ async fn list_folder_files(
         };
         let mut added = 0usize;
         for item in items {
-            // 文件夹成员的 id 可能是 `iXXXX?...`（带签名参数）：裸 id 用于去重/匹配，
-            // 完整地址存进 share_fid_token —— 取下载参数时要用它二次落地成员自己的分享页。
-            let reference = as_text(item, "id");
-            if reference.trim().is_empty() {
+            // 文件夹成员的 id 可能是 `iXXXX?...`（带签名参数，新模板是 `?webpage=...`）：
+            // 裸 id 用于去重/匹配，完整地址存进 share_fid_token —— 取下载参数时要用它二次
+            // 落地成员自己的分享页（文件夹页本身没有这些参数）。
+            let reference = as_text(item, "id").trim().to_string();
+            if reference.is_empty()
+                || reference == "-1"
+                || reference.starts_with("http://")
+                || reference.starts_with("https://")
+                || reference.starts_with("javascript")
+            {
                 continue;
             }
-            let id = reference.split('?').next().unwrap_or("").to_string();
+            let id = reference
+                .split('?')
+                .next()
+                .unwrap_or("")
+                .trim_start_matches('/')
+                .to_string();
             if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
             let name_all = as_text(item, "name_all");
             let name = as_text(item, "name");
-            let share_fid_token = if reference.contains('?') {
-                format!(
-                    "{}/{}",
-                    page.base_url.trim_end_matches('/'),
-                    reference
-                )
-            } else {
-                String::new()
-            };
+            // 子文件夹的成员本身也是一个 bXXXX 分享，先按目录标记（取直链时拒绝目录）；
+            // 其它成员一律用成员的完整地址二次落地。
+            let dir = id.starts_with('b') || id.starts_with('B');
+            let share_fid_token = format!(
+                "{}/{}",
+                page.base_url.trim_end_matches('/'),
+                reference.trim_start_matches('/')
+            );
             all.push(ShareFile {
                 fid: id,
                 share_fid_token,
                 file_name: first_non_blank(&[&name_all, &name]),
-                size: parse_display_size(&as_text(item, "size")),
-                dir: false,
+                size: if dir {
+                    0
+                } else {
+                    parse_display_size(&as_text(item, "size"))
+                },
+                dir,
             });
             added += 1;
         }
@@ -1790,6 +1871,13 @@ async fn download_page_link(
         let (html, _) = fetch_page_following_lanzou(web, &page.share_url).await?;
         (html, page.share_url.clone())
     };
+    // 提取码要求要按「当前落地页」判断：文件夹分享页自己可能要提取码（page.needs_pwd），
+    // 但它的成员文件页（带 webpage 签名地址）不一定还要一次 p 参数 —— 拿文件夹页的
+    // needs_pwd 去走带密码分支会被服务端判成「提取码错误」。
+    let landing_html_has_pwd = html.contains("请输入密码")
+        || html.contains("id=\"pwbox\"")
+        || html.contains("input_password")
+        || html.contains("function down_p(");
     // A2：同源 iframe 下载页（从当前落地页里取，成员页也走同一套）
     if let Some(iframe_src) = find_iframe_src(&html) {
         let iframe_url = absolutize(&origin, &iframe_src);
@@ -1810,7 +1898,11 @@ async fn download_page_link(
         bail!("蓝奏解析失败，请确认分享链接和提取码后重试");
     };
     // 是否走「带密码」分支要看**页面本身**要不要提取码，不能只看用户填没填。
-    let password_required = page.needs_pwd || html.contains("function down_p(");
+    let password_required = if member_url.is_empty() {
+        page.needs_pwd || landing_html_has_pwd
+    } else {
+        landing_html_has_pwd
+    };
     if password_required && passcode.is_empty() {
         bail!("此蓝奏分享需要提取码，请填写后重新解析");
     }
@@ -2901,16 +2993,81 @@ mod tests {
         assert_eq!(page.title, "我的文件夹");
         assert!(!page.needs_pwd);
         let folder = page.folder.as_ref().unwrap();
-        assert_eq!(folder.lx, "2");
-        assert_eq!(folder.fid, "b01test");
-        assert_eq!(folder.t, "deadbeef");
-        assert_eq!(folder.k, "k123");
+        let field = |name: &str| {
+            folder
+                .fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(field("lx"), Some("2"));
+        assert_eq!(field("fid"), Some("b01test"));
+        assert_eq!(field("t"), Some("deadbeef"));
+        assert_eq!(field("k"), Some("k123"));
+        assert_eq!(
+            folder.endpoint,
+            "https://pan.lanzoui.com/filemoreajax.php"
+        );
         let token = token_from_page(&page);
         assert_eq!(token.title, "我的文件夹");
+        assert_eq!(token.first_fid, "b01test");
         let back = page_from_token(&token.stoken).expect("token roundtrip");
         assert_eq!(back.share_url, page.share_url);
         assert_eq!(back.base_url, page.base_url);
-        assert_eq!(back.folder.as_ref().unwrap().fid, "b01test");
+        let back_folder = back.folder.as_ref().unwrap();
+        assert_eq!(back_folder.endpoint, folder.endpoint);
+        assert_eq!(back_folder.fields, folder.fields);
+    }
+
+    #[test]
+    fn parse_new_folder_template_with_obfuscated_vars() {
+        // 2026 年实测的新版文件夹分享页：变量名随机，filemoreajax 的 data 对象带 t/k 等字段
+        let html = r#"<title>Inet-Download-Manager</title>
+        <script>
+        var in7jvj ='Inet-Download-Manager';
+        var pwd;
+        var pgs;
+        var ibavrx = '1796987667';
+        var _h97tq = 'd7196da350e6bb54ec8f8d15a82c4e85';
+        pgs = 1;
+        $.ajax({
+          type:'post',
+          url:'/filemoreajax.php?file=10593641',
+          data:{'lx':2,'fid':10593641,'uid':'3693297','puid':'TOKEN','pg':pgs,
+                'rep':'0','t':ibavrx,'k':_h97tq,'up':1,'ls':1,'pwd':pwd}
+        });
+        function filemoreajax() {}
+        </script>"#;
+        let page = parse_share_page("https://pan.lanzoui.com/b00momiusb", html);
+        assert!(page.is_folder);
+        let folder = page.folder.as_ref().expect("new template folder params");
+        assert_eq!(
+            folder.endpoint,
+            "https://pan.lanzoui.com/filemoreajax.php?file=10593641"
+        );
+        let field = |name: &str| {
+            folder
+                .fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(field("lx"), Some("2"));
+        assert_eq!(field("fid"), Some("10593641"));
+        assert_eq!(field("uid"), Some("3693297"));
+        assert_eq!(field("puid"), Some("TOKEN"));
+        // 随机变量名反查：t/k 分别指向 ibavrx / _h97tq 的值
+        assert_eq!(field("t"), Some("1796987667"));
+        assert_eq!(field("k"), Some("d7196da350e6bb54ec8f8d15a82c4e85"));
+        assert_eq!(field("up"), Some("1"));
+        assert_eq!(field("ls"), Some("1"));
+        // 动态字段（pg/pwd）不进固定字段表
+        assert_eq!(field("pg"), None);
+        assert_eq!(field("pwd"), None);
+        let token = token_from_page(&page);
+        assert_eq!(token.first_fid, "10593641");
+        let back = page_from_token(&token.stoken).expect("token roundtrip");
+        assert_eq!(back.folder.as_ref().unwrap().fields, folder.fields);
     }
 
     #[test]
@@ -2967,9 +3124,9 @@ mod tests {
             String::from_utf8(gunzip(&fixed_blob).unwrap()).unwrap(),
             "hello world"
         );
-        // 动态 Huffman 块：重复 HTML（下载节点挑战页同款内容）
+        // 动态 Huffman 块：重复 HTML（下载节点挑战页同款内容，4050 字节）
         let dynamic_blob = hex_to_bytes(
-            "1f8b080000000000020aedce410e82301484e1abb82b5d41b122840709ade51e15a292d4d62068d4787713f402ee67398b7ff2d1693abb9aaedd385ca6fa66c7951d8fa262d2642a17262b64d68876239a548b44b72a95468b755ee844a95c6d252ba3c3ecbb69083ee2afa5af98b3fe196656be79c44b8a7fe7b40ffda3de85bb77c1f6142f93e22f000c30c000030c30c000030c30c030c30c030c30c0f887f1016bb758ebd20f0000",
+            "1f8b080000000000020aedce410e82301484e1abb82b5d41b122840709ade51e15a292d4d62068d4787713f402ee67398b7ff2d1693abb9aaedd385ca6fa66c7951d8fa262d2642a17262b64d68876239a548b44b72a95468b755ee844a95c6d252ba3c3ecbb69083ee2afa5af98b3fe196656be79c44b8a7fe7b40ffda3de85bb77c1f6142f93e22f000c30c000030c30c000030c30c000030c30c0f887f1016bb758ebd20f0000",
         );
         let decoded = gunzip(&dynamic_blob).unwrap();
         let text = String::from_utf8(decoded).unwrap();
