@@ -1480,3 +1480,6 @@ button:focus:not(:focus-visible) {
 @keyframes panel-out { from { opacity: 1; } to { opacity: 0; } }
 .panel-fade-in { animation: panel-in .22s cubic-bezier(.2,.7,.3,1); }
 .panel-fade-out { animation: panel-out .12s ease forwards; }
+
+/* 对话框内容区禁止水平滚动条（灰色横条） */
+.dialog-body { overflow-x: hidden; }

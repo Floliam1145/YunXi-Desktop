@@ -583,6 +583,31 @@ static RESIZE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 /// 窗口尺寸动画进行中（期间内嵌视图不跟随 resize，保持预渲染尺寸 → 无重绘黑边）。
 static LOGIN_ANIMATING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 顶栏滑入：创建登录顶栏（初始高度 0），逐帧展开到目标高度。
+fn slide_in_login_bar(app: &tauri::AppHandle, width: f64, bar_h: f64) {
+    let Some(win) = app.get_window("main") else { return };
+    // 已存在则不重复创建
+    if app.get_webview("login-bar").is_some() {
+        return;
+    }
+    let bar_url = tauri::WebviewUrl::App("/login-bar.html".into());
+    let bar = tauri::webview::WebviewBuilder::new("login-bar", bar_url);
+    if win
+        .add_child(bar, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(width, 1.0))
+        .is_err()
+    {
+        return;
+    }
+    let Some(bar_wv) = app.get_webview("login-bar") else { return };
+    let frames: u32 = 10;
+    for i in 1..=frames {
+        let h = (bar_h * i as f64 / frames as f64).max(1.0);
+        let _ = bar_wv.set_size(tauri::LogicalSize::new(width, h));
+        std::thread::sleep(std::time::Duration::from_millis(16));
+    }
+    let _ = bar_wv.set_size(tauri::LogicalSize::new(width, bar_h));
+}
+
 /// 关闭内嵌的登录 webview；如果窗口因登录被放大，先动画缩回（内容被裁剪着收回）再移除视图。
 fn close_login_webview(app: &tauri::AppHandle) {
     let has_view = app.get_webview("login-webview").is_some();
@@ -665,14 +690,8 @@ async fn login_start(
     }
     std::thread::sleep(std::time::Duration::from_millis(260));
 
-    // 顶部操作条（带「取消登录」按钮，Escape 也可取消）
-    let bar_url = tauri::WebviewUrl::App(format!("/login-bar.html?platform={}", platform).into());
-    let bar = tauri::webview::WebviewBuilder::new("login-bar", bar_url);
-    window
-        .add_child(bar, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(width, BAR_H))
-        .map_err(|e| e.to_string())?;
-    // 顶栏先出现，稍作延迟再加载登录页（层次感：操作条 → 网页内容）
-    std::thread::sleep(std::time::Duration::from_millis(160));
+    // 登录页（顶栏在窗口展开完成后再滑出）
+    let _ = (width, BAR_H);
 
     // 下方登录网页
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
@@ -719,12 +738,13 @@ async fn login_start(
                             340,
                         );
                         let _ = win.set_background_color(None);
-                        // ④ 黑场淡出，露出登录页
+                        // ④ 黑场淡出 + 顶栏从上方滑出（高度 0 → 44 逐帧展开）
                         if let Some(page_wv) = handle.get_webview("login-webview") {
                             let _ = page_wv.eval(
                                 "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .5s ease';v.style.opacity='0';setTimeout(function(){v.remove();},560);}",
                             );
                         }
+                        slide_in_login_bar(&handle, LOGIN_W, 44.0);
                     } else {
                         // 不需要放大：直接淡出黑罩
                         if let Some(page_wv) = handle.get_webview("login-webview") {
