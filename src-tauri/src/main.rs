@@ -447,8 +447,10 @@ fn account_save(
 
 /// 关闭内嵌的登录 webview（登录成功/取消/失败时调用）。
 fn close_login_webview(app: &tauri::AppHandle) {
-    if let Some(wv) = app.get_webview("login-webview") {
-        let _ = wv.close();
+    for label in ["login-webview", "login-bar"] {
+        if let Some(wv) = app.get_webview(label) {
+            let _ = wv.close();
+        }
     }
 }
 
@@ -465,14 +467,30 @@ async fn login_start(
     close_login_webview(&app);
     let session_id = hub.start(&platform);
     let window = app.get_window("main").ok_or("主窗口不存在")?;
+    let size = window.inner_size().map_err(|e| e.to_string())?;
+    let width = size.width as f64;
+    let height = size.height as f64;
+    const BAR_H: f64 = 44.0;
+
+    // 顶部操作条（带「取消登录」按钮，Escape 也可取消）
+    let bar_url = tauri::WebviewUrl::App(format!("/login-bar.html?platform={}", platform).into());
+    let bar = tauri::webview::WebviewBuilder::new("login-bar", bar_url);
+    window
+        .add_child(bar, tauri::LogicalPosition::new(0.0, 0.0), tauri::LogicalSize::new(width, BAR_H))
+        .map_err(|e| e.to_string())?;
+
+    // 下方登录网页
     let parsed = url.parse::<tauri::Url>().map_err(|e| e.to_string())?;
-    let builder = tauri::webview::WebviewBuilder::new(
+    let page = tauri::webview::WebviewBuilder::new(
         "login-webview",
         tauri::WebviewUrl::External(parsed),
     );
-    let size = window.inner_size().map_err(|e| e.to_string())?;
     window
-        .add_child(builder, tauri::LogicalPosition::new(0.0, 0.0), size)
+        .add_child(
+            page,
+            tauri::LogicalPosition::new(0.0, BAR_H),
+            tauri::LogicalSize::new(width, height - BAR_H),
+        )
         .map_err(|e| e.to_string())?;
     Ok(session_id)
 }
@@ -511,6 +529,17 @@ async fn login_poll(
     // 3) webview 已不在 = 已关闭
     hub.cancel(&session_id);
     Ok(serde_json::json!({ "status": "closed", "cookie": "" }))
+}
+
+/// 顶栏「取消登录」：关闭内嵌视图并取消所有等待中的登录会话。
+#[tauri::command]
+async fn login_cancel_view(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+) -> Result<(), String> {
+    close_login_webview(&app);
+    hub.cancel_all_waiting();
+    Ok(())
 }
 
 #[tauri::command]
@@ -724,6 +753,7 @@ fn main() {
             login_start,
             login_poll,
             login_cancel,
+            login_cancel_view,
             engine_status,
             engine_prepare,
             engine_start,

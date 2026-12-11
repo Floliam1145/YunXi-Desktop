@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; }
+    body {
+      display: flex; align-items: center; gap: 10px;
+      padding: 0 12px;
+      background: #211F26;
+      color: #E6E0E9;
+      font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+      font-size: 13px;
+      border-bottom: 1px solid #49454F;
+      -webkit-user-select: none; user-select: none;
+    }
+    .dot { width: 10px; height: 10px; border-radius: 50%; background: #6750A4; flex: none; }
+    .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hint { color: #CAC4D0; font-size: 12px; white-space: nowrap; }
+    button {
+      background: #3a3740; color: #E6E0E9; border: 1px solid #49454F;
+      border-radius: 999px; padding: 6px 14px; font-size: 12px; cursor: pointer;
+      font-family: inherit;
+    }
+    button:hover { background: #6750A4; border-color: transparent; color: #fff; }
+  </style>
+</head>
+<body>
+  <span class="dot" id="dot"></span>
+  <span class="title" id="title">网盘登录</span>
+  <span class="hint">在下方网页完成登录后会自动识别并返回</span>
+  <button id="cancel" type="button">取消登录</button>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const platform = params.get('platform') || '';
+    const LABELS = {
+      quark: '夸克', uc: 'UC', baidu: '百度', c139: '天翼139', lanzou: '蓝奏',
+      pan115: '115', pan123: '123', pan189: '天翼189', xunlei: '迅雷', guangya: '光鸭',
+    };
+    document.getElementById('title').textContent = '网页登录 - ' + (LABELS[platform.toLowerCase()] || platform || '网盘');
+    const invoke = window.__TAURI__ && window.__TAURI__.core ? window.__TAURI__.core.invoke : null;
+    async function cancel() {
+      if (!invoke) return;
+      try {
+        // 关闭内嵌登录视图（后端按当前登录会话清理）
+        await invoke('login_cancel_view');
+      } catch (e) {
+        document.getElementById('cancel').textContent = '取消失败';
+      }
+    }
+    document.getElementById('cancel').addEventListener('click', cancel);
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') cancel();
+    });
+  </script>
+</body>
+</html>

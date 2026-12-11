@@ -155,6 +155,17 @@ impl LoginHub {
     /// 用户取消 / 关闭登录窗口时调用：等待中的会话置为 `Closed`。
     ///
     /// 已出结果（`LoggedIn` 等）的会话保持原状态，避免前端关窗动作把成功结果冲掉。
+    /// 取消所有仍在等待中的登录会话（内嵌登录视图的「取消登录」按钮用）。
+    pub fn cancel_all_waiting(&self) {
+        let mut sessions = self.lock();
+        for session in sessions.values_mut() {
+            if session.status.is_waiting() {
+                session.cookie.clear();
+                session.status = LoginStatus::Closed;
+            }
+        }
+    }
+
     pub fn cancel(&self, session_id: &str) {
         let mut sessions = self.lock();
         if let Some(session) = sessions.get_mut(session_id) {
