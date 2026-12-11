@@ -721,11 +721,15 @@ async fn login_start(
                         let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
                         if needs_grow {
                         // ① 展开期间把登录页移出屏幕：窗口只显示主界面黑罩（纯黑场）。
-                        //    先把尺寸设为最终值（屏幕外渲染好），移回时只改位置、不触发 resize，
-                        //    避免移入瞬间的重绘闪白。
+                        //    顺序：先移出（不 resize）→ 再在屏幕外设最终尺寸 → 移回时只改位置，
+                        //    全程无可见 resize 重绘，避免移入瞬间的闪白。
                         if let Some(page) = handle.get_webview("login-webview") {
-                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
                             let _ = page.set_position(tauri::LogicalPosition::new(-20000.0, -20000.0));
+                            let _ = page.set_size(tauri::LogicalSize::new(LOGIN_W, LOGIN_H - 44.0));
+                            // 移出期间确保黑罩在位且不透明（防止页面自身逻辑移除过）
+                            let _ = page.eval(
+                                "(function(){var v=document.getElementById('yunx-veil');if(!v){v=document.createElement('div');v.id='yunx-veil';document.documentElement.appendChild(v);}v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:1;pointer-events:none;';})();",
+                            );
                         }
                         std::thread::sleep(std::time::Duration::from_millis(40));
                         // ② 窗口在黑场中展开（ease-out，约 340ms）
@@ -741,7 +745,8 @@ async fn login_start(
                         if let Some(page) = handle.get_webview("login-webview") {
                             let _ = page.set_position(tauri::LogicalPosition::new(0.0, 44.0));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(30));
+                        // 给 WebView2 合成器留出换位后的首帧时间，再淡出黑罩，避免旧帧闪现
+                        std::thread::sleep(std::time::Duration::from_millis(180));
                         // ④ 黑场淡出 + 顶栏从上方滑出（高度 0 → 44 逐帧展开）
                         if let Some(page_wv) = handle.get_webview("login-webview") {
                             let _ = page_wv.eval(
