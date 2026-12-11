@@ -17,11 +17,13 @@
     }
     .dot { width: 10px; height: 10px; border-radius: 50%; background: #6750A4; flex: none; }
     .title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hint { color: #CAC4D0; font-size: 12px; white-space: nowrap; }
+    .hint { color: #CAC4D0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 1 1 auto; min-width: 0; }
+    @media (max-width: 560px) { .hint { display: none; } }
+    .title { flex: 0 1 auto; min-width: 0; }
     button {
       background: #3a3740; color: #E6E0E9; border: 1px solid #49454F;
       border-radius: 999px; padding: 6px 14px; font-size: 12px; cursor: pointer;
-      font-family: inherit;
+      font-family: inherit; flex: none; white-space: nowrap;
     }
     button:hover { background: #6750A4; border-color: transparent; color: #fff; }
   </style>

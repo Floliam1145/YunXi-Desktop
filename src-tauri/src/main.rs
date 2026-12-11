@@ -484,6 +484,13 @@ fn close_login_webview(app: &tauri::AppHandle) {
     if has_view && orig.is_some() {
         let handle = app.clone();
         std::thread::spawn(move || {
+            // 退出黑幕：先淡入黑色遮罩（完成/取消都有电影感过渡）
+            if let Some(page) = handle.get_webview("login-webview") {
+                let _ = page.eval(
+                    "var v=document.getElementById('yunx-veil');if(!v){v=document.createElement('div');v.id='yunx-veil';document.documentElement.appendChild(v);}v.style.cssText='position:fixed;inset:0;background:#0b0a0f;z-index:2147483647;opacity:0;transition:opacity .18s ease;pointer-events:none;';requestAnimationFrame(function(){v.style.opacity='1';});",
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
             if let Some(win) = handle.get_window("main") {
                 let scale = win.scale_factor().unwrap_or(1.0);
                 if let Ok(size) = win.inner_size() {
