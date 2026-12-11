@@ -427,7 +427,7 @@ const ACCOUNTS = (() => {
   async function startPasswordLogin(platform) {
     view.menuOpen = null;
     render();
-    const ok = await passwordLoginDialog(platform);
+    const ok = await loginDialog(platform);
     if (ok === 'need_sms') {
       await startSmsLogin(platform);
       return;
@@ -438,7 +438,7 @@ const ACCOUNTS = (() => {
   async function startSmsLogin(platform) {
     view.menuOpen = null;
     render();
-    const ok = await smsLoginDialog(platform);
+    const ok = await startSmsLogin(platform);
     if (ok) await loadPlatforms();
   }
 
