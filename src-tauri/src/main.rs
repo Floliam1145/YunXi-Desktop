@@ -72,6 +72,9 @@ async fn download(
 /// 夸克转存下载全链路：列表 → 唯一子目录 → 转存 → 轮询 → 取链 → 下载 → 清理。
 ///
 /// `save_dir` 传空串时落到系统临时目录下的 yunx-rs。
+/// 夸克转存下载全链路：列表 → 唯一子目录 → 转存 → 轮询 → 取链 → 下载 → 清理。
+///
+/// `save_dir` 传空串时落到系统临时目录下的 yunx-rs；`use_aria2` 为 true 时用 aria2 引擎下载。
 #[tauri::command]
 async fn quark_transfer(
     app: tauri::AppHandle,
@@ -80,6 +83,7 @@ async fn quark_transfer(
     pdir_fid: String,
     file_index: usize,
     save_dir: String,
+    use_aria2: bool,
 ) -> Result<String, String> {
     let share = yunx_core::quark::parse_share_url(&share_url).map_err(|e| e.to_string())?;
     let (token, files) = yunx_core::quark::list_share_with_token(&share, &cookie, &pdir_fid)
@@ -126,11 +130,33 @@ async fn quark_transfer(
     } else {
         std::path::PathBuf::from(save_dir.trim())
     };
-    let path = yunx_core::download::fetch_to_file(&url, &file.file_name, &dir, &[], |p| {
-        emit_progress(&app, &file.file_name, p.downloaded, p.total);
-    })
-    .await
-    .map_err(|e| e.to_string())?;
+    let path = if use_aria2 {
+        let aria = yunx_core::aria2::Aria2::start()
+            .await
+            .map_err(|e| e.to_string())?;
+        let gid = aria
+            .add_uri(&url, &file.file_name, &[], Some(dir.as_path()))
+            .await
+            .map_err(|e| e.to_string())?;
+        loop {
+            let st = aria.tell_status(&gid).await.map_err(|e| e.to_string())?;
+            emit_progress(&app, &file.file_name, st.completed, if st.total > 0 { Some(st.total) } else { None });
+            match st.status.as_str() {
+                "complete" => break dir.join(&file.file_name),
+                "error" | "removed" => {
+                    return Err(format!("aria2 任务结束（{}）{}", st.status, st.error))
+                }
+                _ => {}
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    } else {
+        yunx_core::download::fetch_to_file(&url, &file.file_name, &dir, &[], |p| {
+            emit_progress(&app, &file.file_name, p.downloaded, p.total);
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
 
     // 下载完成后清理临时子目录（不阻断；保证下载期间 fid 存活）
     if let Err(e) = yunx_core::quark::delete_file(&sub, &cookie).await {

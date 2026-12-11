@@ -11,24 +11,68 @@ async fn main() -> Result<()> {
             println!("file={} url={}", f.file_name, f.url);
         }
         Some("fetch") => {
-            let url = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx fetch <url> [name] [outdir]"))?;
-            let name = args
-                .get(3)
-                .cloned()
+            let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+            let url = args_ref
+                .get(2)
+                .copied()
+                .filter(|a| !a.starts_with("--"))
+                .ok_or_else(|| anyhow::anyhow!("usage: yunx fetch <url> [name] [outdir] [--aria2]"))?;
+            let use_aria2 = args_ref.iter().any(|a| *a == "--aria2");
+            let positional: Vec<&str> = args_ref
+                .iter()
+                .skip(2)
+                .copied()
+                .filter(|a| !a.starts_with("--"))
+                .collect();
+            let name = positional
+                .get(1)
+                .map(|s| s.to_string())
                 .unwrap_or_else(|| url.rsplit('/').next().unwrap_or("download.bin").to_string());
-            let dir = args
-                .get(4)
-                .cloned()
+            let dir = positional
+                .get(2)
+                .map(|s| s.to_string())
                 .unwrap_or_else(|| "target/downloads".to_string());
-            let path = download::fetch_to_file(url, &name, std::path::Path::new(&dir), &[], |p| {
-                let pct = p
-                    .total
-                    .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
-                    .unwrap_or_default();
-                println!("{} bytes{}", p.downloaded, pct);
-            })
-            .await?;
-            println!("saved={}", path.display());
+
+            if use_aria2 {
+                let aria = yunx_core::aria2::Aria2::start().await?;
+                let ver = aria.version().await?;
+                println!("aria2 {ver} 已就绪");
+                let gid = aria
+                    .add_uri(url, &name, &[], Some(std::path::Path::new(&dir)))
+                    .await?;
+                println!("gid={gid}");
+                loop {
+                    let st = aria.tell_status(&gid).await?;
+                    match st.status.as_str() {
+                        "complete" => {
+                            println!("saved={}", std::path::Path::new(&dir).join(&name).display());
+                            break;
+                        }
+                        "error" | "removed" => {
+                            anyhow::bail!("aria2 任务结束（{}）{}", st.status, st.error)
+                        }
+                        _ => {
+                            let pct = if st.total > 0 {
+                                format!(" {:.1}%", st.completed as f64 * 100.0 / st.total as f64)
+                            } else {
+                                String::new()
+                            };
+                            println!("{} bytes{}  {} B/s", st.completed, pct, st.speed);
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+            } else {
+                let path = download::fetch_to_file(url, &name, std::path::Path::new(&dir), &[], |p| {
+                    let pct = p
+                        .total
+                        .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
+                        .unwrap_or_default();
+                    println!("{} bytes{}", p.downloaded, pct);
+                })
+                .await?;
+                println!("saved={}", path.display());
+            }
         }
         Some("quark") => {
             let link = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: yunx quark <share-url> [cookie] [pdir_fid]"))?;
@@ -99,16 +143,47 @@ async fn main() -> Result<()> {
             let url = quark::personal_download_link(&saved_fid, cookie).await?;
             println!("saved_fid={} url_len={} url_head={}", saved_fid, url.len(), &url[..url.len().min(90)]);
             if let Some(save_dir) = save_dir {
-                println!("5/5 下载到 {save_dir}…");
-                let path = download::fetch_to_file(&url, &file.file_name, std::path::Path::new(&save_dir), &[], |p| {
-                    let pct = p
-                        .total
-                        .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
-                        .unwrap_or_default();
-                    println!("{} bytes{}", p.downloaded, pct);
-                })
-                .await?;
-                println!("saved={}", path.display());
+                let use_aria2 = args.iter().any(|a| a == "--aria2");
+                println!("5/5 下载到 {save_dir}（{}）…", if use_aria2 { "aria2" } else { "内置" });
+                if use_aria2 {
+                    let aria = yunx_core::aria2::Aria2::start().await?;
+                    let ver = aria.version().await?;
+                    println!("aria2 {ver} 已就绪");
+                    let gid = aria
+                        .add_uri(&url, &file.file_name, &[], Some(std::path::Path::new(&save_dir)))
+                        .await?;
+                    loop {
+                        let st = aria.tell_status(&gid).await?;
+                        match st.status.as_str() {
+                            "complete" => {
+                                println!("saved={}", std::path::Path::new(&save_dir).join(&file.file_name).display());
+                                break;
+                            }
+                            "error" | "removed" => {
+                                anyhow::bail!("aria2 任务结束（{}）{}", st.status, st.error)
+                            }
+                            _ => {
+                                let pct = if st.total > 0 {
+                                    format!(" {:.1}%", st.completed as f64 * 100.0 / st.total as f64)
+                                } else {
+                                    String::new()
+                                };
+                                println!("{} bytes{}  {} B/s", st.completed, pct, st.speed);
+                            }
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                } else {
+                    let path = download::fetch_to_file(&url, &file.file_name, std::path::Path::new(&save_dir), &[], |p| {
+                        let pct = p
+                            .total
+                            .map(|t| format!(" {:.1}%", p.downloaded as f64 * 100.0 / t as f64))
+                            .unwrap_or_default();
+                        println!("{} bytes{}", p.downloaded, pct);
+                    })
+                    .await?;
+                    println!("saved={}", path.display());
+                }
                 // 下载完成后清理临时子目录（Kotlin 版行为：保证下载期间 fid 存活）
                 if let Err(e) = quark::delete_file(&sub, cookie).await {
                     eprintln!("清理临时子目录失败（不阻断）：{e}");

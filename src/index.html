@@ -37,6 +37,10 @@
     <input id="cookie" placeholder="夸克 Cookie（夸克链接必填）" />
     <div class="row">
       <button id="go">解析</button>
+      <select id="engine" style="background:var(--surface2);color:var(--on);border:1px solid #49454F;border-radius:12px;padding:8px 10px;font-size:13px;">
+        <option value="builtin">内置引擎</option>
+        <option value="aria2">aria2</option>
+      </select>
       <span class="hint" id="status"></span>
     </div>
     <div class="row" id="crumb" style="display:none;">

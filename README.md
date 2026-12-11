@@ -81,6 +81,13 @@ src/          静态前端（无构建步骤）
   后端日志 `[tauri] ping invoked from frontend` 即证明「JS → invoke → Rust」整条链路通。
 - **前端闭环**：quark 文件行加「下载」按钮 → `quark_transfer` command（唯一子目录→转存→轮询→
   取链→下载→清理）；下载进度通过 `download-progress` 事件推送到前端进度条。
+- **目录导航**：quark 列表支持进入子目录/返回上级（面包屑），selftest 已验证
+  `ROOT[目录 进入] SUB[zip 16.2 GB 下载] CRUMB[分享标题]`。
+- **aria2 引擎**：`yunx-core/src/aria2.rs`（查找本机 aria2c → 随机端口+随机 secret 启动 →
+  JSON-RPC addUri/tellStatus）。CLI `fetch --aria2`、`transfer ... --aria2`、前端引擎下拉均可选；
+  实测 1.37.0 下载 19755 bytes 落盘成功。复用 Kotlin 版已部署的 `~/.yunx-desktop/aria2/aria2c.exe`。
+- **游客态限流观察**：同一分享短时间内高频请求子目录会回 41038（服务端 message 里还带未替换的
+  `{0}` 模板字符串，疑似对方 bug）；间隔 5 秒以上即恢复。正常使用（带 Cookie、点击节奏）不在这一层。
 - **自测试模式**：`YUNX_SELFTEST=1` 启动时后端自动 eval 前端脚本（填链接→点解析→回读渲染结果），
   已验证游客态真实列表渲染：`[selftest] list=炽小阳音轨分离站离线版 目录`。
 - **转存链对齐 Kotlin 生产版**：轮询完成判断补 `task_status == 2`；新 fid 优先取

@@ -146,6 +146,7 @@ function renderQuark(files) {
             pdirFid: curPdir,
             fileIndex: idx,
             saveDir: '',
+            useAria2: ($('engine').value === 'aria2'),
           });
           btn.textContent = '已完成';
           setStatus('保存到 ' + path);
