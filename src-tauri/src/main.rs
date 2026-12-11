@@ -1179,7 +1179,119 @@ fn selftest_report(list: String, err: String) {
     eprintln!("[selftest] err={err}");
 }
 
+/// 检测 WebView2 Runtime 是否已安装（注册表 + 安装目录双保险）。
+fn webview2_installed() -> bool {
+    const GUID: &str = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let keys = [
+        format!(r"HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{GUID}"),
+        format!(r"HKLM\SOFTWARE\Microsoft\EdgeUpdate\Clients\{GUID}"),
+        format!(r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{GUID}"),
+    ];
+    for key in keys {
+        if let Ok(out) = std::process::Command::new("reg")
+            .args(["query", &key, "/v", "pv"])
+            .output()
+        {
+            if out.status.success() && !out.stdout.is_empty() {
+                return true;
+            }
+        }
+    }
+    // 目录兜底（有些安装方式不写注册表）
+    let dirs = [
+        r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application",
+        r"C:\Program Files\Microsoft\EdgeWebView\Application",
+    ];
+    for dir in dirs {
+        let path = std::path::Path::new(dir);
+        if path.join("msedgewebview2.exe").exists() {
+            return true;
+        }
+        if let Ok(rd) = std::fs::read_dir(path) {
+            if rd.flatten().any(|e| e.path().join("msedgewebview2.exe").exists()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// PowerShell 弹窗（Tauri 启动前无法用 webview，用系统原生对话框）。
+fn ps_message(title: &str, text: &str) {
+    let script = format!(
+        "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.MessageBox]::Show('{}','{}',[System.Windows.Forms.MessageBoxButtons]::OK,[System.Windows.Forms.MessageBoxIcon]::Information) | Out-Null",
+        text.replace('\'', "''"),
+        title.replace('\'', "''")
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .status();
+}
+
+/// 未安装时自动下载并静默安装 WebView2 Runtime；返回是否安装成功。
+fn ensure_webview2() -> bool {
+    if std::env::var("YUNX_FORCE_WEBVIEW2_CHECK").is_ok() && webview2_installed() {
+        // 测试用：强制走一次检查流程（已安装时也弹提示）
+        eprintln!("[webview2] force check mode");
+    }
+    if std::env::var("YUNX_FAKE_WEBVIEW2_MISSING").is_ok() {
+        eprintln!("[webview2] fake missing");
+    } else if webview2_installed() {
+        eprintln!("[webview2] installed");
+        return true;
+    }
+
+    ps_message(
+        "YunXi",
+        "检测到系统缺少 WebView2 运行环境（Microsoft Edge 组件）。\n\n点击「确定」后将自动下载并安装（约 2MB，需要联网）。",
+    );
+
+    let tmp = std::env::temp_dir().join("MicrosoftEdgeWebview2Setup.exe");
+    let url = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+    eprintln!("[webview2] downloading bootstrapper...");
+    let downloaded = std::process::Command::new("curl.exe")
+        .args([
+            "-L",
+            "-s",
+            "-o",
+            tmp.to_string_lossy().as_ref(),
+            url,
+        ])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if !downloaded || !tmp.is_file() {
+        ps_message(
+            "YunXi",
+            "WebView2 下载失败，请检查网络后重试，或手动安装：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+        );
+        return false;
+    }
+    eprintln!("[webview2] installing...");
+    // 静默安装（WebView2 安装到系统级需要管理员：RunAs 触发 UAC）
+    let ps = format!(
+        "Start-Process -FilePath '{}' -ArgumentList '/silent','/install' -Verb RunAs -Wait",
+        tmp.display()
+    );
+    let _ = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+        .status();
+
+    if webview2_installed() {
+        ps_message("YunXi", "WebView2 运行环境安装完成，即将启动 YunXi。");
+        true
+    } else {
+        ps_message(
+            "YunXi",
+            "WebView2 安装未完成（可能取消了权限确认）。请稍后重试或手动安装：\nhttps://developer.microsoft.com/microsoft-edge/webview2/",
+        );
+        false
+    }
+}
+
 fn main() {
+    // 首次启动自动检测 WebView2 运行环境：缺失则提示并自动安装（必须在 Tauri 初始化前）
+    let _ = ensure_webview2();
     // WebView2 兼容参数（必须在 WebView 初始化前设置）：
     // - --disable-gpu：规避部分网盘登录页的 canvas/二维码在 GPU 合成下渲染成黑块
     // - --disable-features=CalculateNativeWinOcclusion：规避窗口遮挡后恢复时的白屏/闪白
