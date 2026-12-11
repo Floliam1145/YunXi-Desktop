@@ -325,16 +325,14 @@ const ACCOUNTS = (() => {
         pwdTab.classList.toggle('seg-active', next === 'pwd');
         if (allowSms) smsTab.classList.toggle('seg-active', next === 'sms');
         err.hidden = true;
-        // 旧面板淡出 → 新媒体出现淡入
-        from.classList.add('panel-fade-out');
-        window.setTimeout(() => {
-          from.classList.remove('panel-fade-out');
-          from.hidden = true;
-          to.hidden = false;
-          to.classList.add('panel-fade-in');
-          window.setTimeout(() => to.classList.remove('panel-fade-in'), 240);
-          (next === 'pwd' ? acc : phone).focus();
-        }, 120);
+        // 旧面板立即隐藏（避免残留布局），新面板淡入
+        from.hidden = true;
+        to.hidden = false;
+        to.classList.remove('panel-fade-in');
+        void to.offsetWidth; // 强制重排以重启动画
+        to.classList.add('panel-fade-in');
+        window.setTimeout(() => to.classList.remove('panel-fade-in'), 240);
+        (next === 'pwd' ? acc : phone).focus();
       }
 
       const actions = el('div', 'dialog-actions');
