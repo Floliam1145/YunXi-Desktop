@@ -29,7 +29,8 @@
 <body>
   <span class="dot" id="dot"></span>
   <span class="title" id="title">网盘登录</span>
-  <span class="hint">在下方网页完成登录后会自动识别并返回</span>
+  <span class="hint">在下方网页完成登录；部分网盘需点右侧「已完成登录」</span>
+  <button id="done" type="button" style="background:#6750A4;border-color:transparent;color:#fff;">已完成登录</button>
   <button id="cancel" type="button">取消登录</button>
   <script>
     const params = new URLSearchParams(location.search);
@@ -50,6 +51,20 @@
       }
     }
     document.getElementById('cancel').addEventListener('click', cancel);
+    const doneBtn = document.getElementById('done');
+    if (doneBtn) {
+      doneBtn.addEventListener('click', async () => {
+        if (!invoke) return;
+        doneBtn.disabled = true;
+        doneBtn.textContent = '读取中…';
+        try {
+          await invoke('login_complete');
+        } catch (e) {
+          doneBtn.textContent = '读取失败，重试';
+          doneBtn.disabled = false;
+        }
+      });
+    }
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') cancel();
     });

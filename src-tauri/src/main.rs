@@ -570,20 +570,19 @@ async fn login_start(
     )
     .initialization_script(veil_script)
     .on_page_load(|webview, payload| {
-        // 登录网页加载完成后放大窗口：放大期间先把网页移出屏幕（避免 WebView 重绘黑边），
-        // 动画结束后移回并铺满，视觉上"网页先出现 → 窗口展开 → 网页铺满"。
-        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
-            && !LOGIN_ENLARGED.swap(true, std::sync::atomic::Ordering::SeqCst)
-        {
-            if LOGIN_ORIG_SIZE.lock().ok().and_then(|g| *g).is_some() {
-                let handle = webview.app_handle().clone();
-                std::thread::spawn(move || {
-                    let Some(win) = handle.get_window("main") else { return };
-                    let scale = win.scale_factor().unwrap_or(1.0);
-                    let Ok(size) = win.inner_size() else { return };
-                    let current = size.to_logical::<f64>(scale);
-                    let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
-                    if needs_grow {
+        // 每次页面加载完成：首次做展开动画（黑场中进行），之后页面跳转只需淡出黑罩
+        if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+            let first = !LOGIN_ENLARGED.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let handle = webview.app_handle().clone();
+            std::thread::spawn(move || {
+                if first {
+                    if LOGIN_ORIG_SIZE.lock().ok().and_then(|g| *g).is_some() {
+                        let Some(win) = handle.get_window("main") else { return };
+                        let scale = win.scale_factor().unwrap_or(1.0);
+                        let Ok(size) = win.inner_size() else { return };
+                        let current = size.to_logical::<f64>(scale);
+                        let needs_grow = current.width < LOGIN_W - 40.0 || current.height < LOGIN_H - 40.0;
+                        if needs_grow {
                         // ① 网页与顶栏先一步设置为最终尺寸（WebView 渲染一次；此时被小窗口裁剪，
                         //    只露出左上角内容）——之后窗口放大只是「拉开帷幕」露出已渲染内容，
                         //    WebView 全程不做 resize，所以没有逐帧重绘的黑边。
@@ -611,9 +610,24 @@ async fn login_start(
                                 "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .5s ease';v.style.opacity='0';setTimeout(function(){v.remove();},560);}",
                             );
                         }
+                    } else {
+                        // 不需要放大：直接淡出黑罩
+                        if let Some(page_wv) = handle.get_webview("login-webview") {
+                            let _ = page_wv.eval(
+                                "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .45s ease';v.style.opacity='0';setTimeout(function(){v.remove();},500);}",
+                            );
+                        }
                     }
-                });
-            }
+                    }
+                } else {
+                    // 后续页面跳转（如登录重定向）：淡出黑罩，避免黑屏
+                    if let Some(page_wv) = handle.get_webview("login-webview") {
+                        let _ = page_wv.eval(
+                            "var v=document.getElementById('yunx-veil');if(v){v.style.transition='opacity .45s ease';v.style.opacity='0';setTimeout(function(){v.remove();},500);}",
+                        );
+                    }
+                }
+            });
         }
     });
     window
@@ -640,10 +654,18 @@ async fn login_poll(
             return Ok(serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie }));
         }
     }
-    // 2) 内嵌 webview 存在：读 Cookie 判定登录态
+    // 2) 内嵌 webview 存在：cookie 型平台按「该平台域」的 Cookie 自动判定；
+    //    token 型平台（123/光鸭/迅雷）凭证在 localStorage，等用户点「已完成登录」
     if let Some(wv) = app.get_webview("login-webview") {
-        if let Ok(cookies) = wv.cookies() {
-            let up = platform.to_uppercase();
+        let up = platform.to_uppercase();
+        if !yunx_core::login::is_token_platform(&up) {
+            // 只取登录域自身的 cookie（避免其它已登录网盘的 cookie 造成误判）
+            let login_url = yunx_core::login::login_url(&up)
+                .and_then(|u| u.parse::<tauri::Url>().ok());
+            let cookies = match login_url {
+                Some(url) => wv.cookies_for_url(url).unwrap_or_default(),
+                None => Vec::new(),
+            };
             let cookie_str = cookies
                 .iter()
                 .map(|c| format!("{}={}", c.name(), c.value()))
@@ -663,6 +685,65 @@ async fn login_poll(
 }
 
 /// 顶栏「取消登录」：关闭内嵌视图并取消所有等待中的登录会话。
+/// 顶栏「已完成登录」：抓取登录视图里的 localStorage 凭证与 cookie，回传保存。
+#[tauri::command]
+async fn login_complete(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+) -> Result<(), String> {
+    let sid = hub
+        .waiting_session_id()
+        .ok_or("没有进行中的登录会话")?;
+    let page = app
+        .get_webview("login-webview")
+        .ok_or("登录视图不存在")?;
+    let script = format!(
+        r#"(function(){{
+  var d = {{ cookie: '' }};
+  try {{ d.cookie = document.cookie || ''; }} catch(e) {{}}
+  try {{
+    ['authorToken','access_token','accessToken','token','__access_token','API_TOKEN'].forEach(function(k) {{
+      try {{ var v = localStorage.getItem(k); if (v) d[k] = v; }} catch(e) {{}}
+    }});
+  }} catch(e) {{}}
+  window.__TAURI__.core.invoke('login_storage_report', {{ sessionId: '{sid}', data: JSON.stringify(d) }});
+}})();"#
+    );
+    page.eval(script).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// 登录视图回传的凭证（localStorage token + document.cookie）。
+#[tauri::command]
+async fn login_storage_report(
+    app: tauri::AppHandle,
+    hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    let v: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+    let cookie = v.get("cookie").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    // localStorage token 拼进凭证串
+    let mut parts: Vec<String> = Vec::new();
+    for key in ["authorToken", "access_token", "accessToken", "token", "__access_token", "API_TOKEN"] {
+        if let Some(val) = v.get(key).and_then(|x| x.as_str()) {
+            if !val.is_empty() {
+                parts.push(format!("{key}={val}"));
+            }
+        }
+    }
+    if !cookie.is_empty() {
+        parts.push(cookie);
+    }
+    let credential = parts.join("; ");
+    if credential.is_empty() {
+        return Err("没有取到凭证：请确认已在网页中完成登录".into());
+    }
+    hub.complete(&session_id, credential);
+    close_login_webview(&app);
+    Ok(())
+}
+
 #[tauri::command]
 async fn login_cancel_view(
     app: tauri::AppHandle,
@@ -945,6 +1026,8 @@ fn main() {
             login_poll,
             login_cancel,
             login_cancel_view,
+            login_complete,
+            login_storage_report,
             engine_status,
             engine_prepare,
             engine_start,

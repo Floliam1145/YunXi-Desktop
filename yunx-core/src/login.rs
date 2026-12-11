@@ -155,6 +155,15 @@ impl LoginHub {
     /// 用户取消 / 关闭登录窗口时调用：等待中的会话置为 `Closed`。
     ///
     /// 已出结果（`LoggedIn` 等）的会话保持原状态，避免前端关窗动作把成功结果冲掉。
+    /// 取当前仍在等待的会话 id（顶栏「已完成登录」用）。
+    pub fn waiting_session_id(&self) -> Option<String> {
+        let sessions = self.lock();
+        sessions
+            .values()
+            .find(|s| s.status.is_waiting())
+            .map(|s| s.id.clone())
+    }
+
     /// 取消所有仍在等待中的登录会话（内嵌登录视图的「取消登录」按钮用）。
     pub fn cancel_all_waiting(&self) {
         let mut sessions = self.lock();
@@ -269,6 +278,14 @@ pub fn is_logged_in_cookie(platform: &str, cookie: &str) -> bool {
         "LANZOU" => cookie.contains("ylogin") && cookie.contains("phpdisk_info"),
         _ => false,
     }
+}
+
+/// token 型平台（登录凭证在 localStorage，cookie 不可靠）：需用户点「已完成登录」后抓取。
+pub fn is_token_platform(platform: &str) -> bool {
+    matches!(
+        normalize_platform(platform).as_str(),
+        "PAN123" | "GUANGYA" | "XUNLEI"
+    )
 }
 
 /// C139 两种登录态路径（对齐 `C139Constants.isValidCookie`）：
