@@ -35,6 +35,7 @@ const SETTINGS = (() => {
   const view = {
     host: null,
     section: null, // null = 一级页
+    animate: null, // 'in' | 'out' | null（只在切换时播一次）
     engine: { aria2: null, gopeed: null },
     busy: {},
     threads: 8,
@@ -172,12 +173,18 @@ const SETTINGS = (() => {
   }
 
   function renderIndex(host) {
+    const wrap = el('div');
+    if (view.animate === 'out') {
+      wrap.classList.add('index-enter');
+      view.animate = null;
+    }
+    host.append(wrap);
     const head = el('div', 'page-head');
     const box = el('div', 'grow');
     box.append(el('h1', 'page-title', '设置'));
     box.append(el('div', 'page-sub', '按分类进入对应设置项'));
     head.append(box);
-    host.append(head);
+    wrap.append(head);
 
     const list = el('div', 'stack');
     SECTIONS.forEach((section) => {
@@ -194,17 +201,19 @@ const SETTINGS = (() => {
           return;
         }
         view.section = section.id;
+        view.animate = 'in';
         render();
       });
       list.append(card);
     });
-    host.append(list);
+    wrap.append(list);
   }
 
   function sectionHead(host, title, subtitle) {
     const head = el('div', 'browse-head');
     const back = button('', 'icon-btn', () => {
       view.section = null;
+      view.animate = 'out';
       render();
     });
     back.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>';
@@ -218,7 +227,11 @@ const SETTINGS = (() => {
 
   function renderSection(host, sectionId) {
     const section = SECTIONS.find((s) => s.id === sectionId);
-    const wrap = el('div', 'section-enter');
+    const wrap = el('div', 'section-wrap');
+    if (view.animate === 'in') {
+      wrap.classList.add('section-enter');
+      view.animate = null;
+    }
     host.append(wrap);
     sectionHead(wrap, section ? section.title : '设置', section ? section.summary : '');
 

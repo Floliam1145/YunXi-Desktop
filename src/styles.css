@@ -1451,3 +1451,11 @@ button:focus:not(:focus-visible) {
 
 /* 线程数数字输入框 */
 .thread-num { width: 84px; flex: none; text-align: center; }
+
+/* ===== 设置二级菜单动画（只在切换时播放） ===== */
+.section-enter { animation: section-in .22s cubic-bezier(.2,.7,.3,1); }
+@keyframes index-in { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
+.index-enter { animation: index-in .2s cubic-bezier(.2,.7,.3,1); }
+
+/* ===== 账号页下拉菜单：fixed 定位（不被卡片/滚动容器裁切） ===== */
+.dropdown-menu { position: fixed; z-index: 999; min-width: 150px; }

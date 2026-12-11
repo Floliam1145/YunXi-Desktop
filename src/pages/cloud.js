@@ -354,6 +354,19 @@ const ACCOUNTS = (() => {
     host.replaceChildren();
     if (view.mode === 'browse') renderBrowse(host);
     else renderList(host);
+    // 菜单打开时：点页面其它位置关闭
+    if (view.menuOpen) {
+      setTimeout(() => {
+        const close = (e) => {
+          if (!e.target.closest || (!e.target.closest('.dropdown-menu') && !e.target.closest('button.icon-btn'))) {
+            view.menuOpen = null;
+            render();
+          }
+          document.removeEventListener('click', close);
+        };
+        document.addEventListener('click', close);
+      }, 0);
+    }
   }
 
   function renderList(host) {
@@ -404,8 +417,7 @@ const ACCOUNTS = (() => {
       if (view.menuOpen === platform.id) {
         const menu = el('div', 'dropdown-menu');
         if (pendingLogin && pendingLogin.platform === platform.id) {
-          const cancelItem = button('取消登录', 'dropdown-item', () => cancelLogin());
-          menu.append(cancelItem);
+          menu.append(button('取消登录', 'dropdown-item', () => cancelLogin()));
         } else {
           menu.append(button(platform.logged_in ? '重新登录' : '网页登录', 'dropdown-item', () => {
             view.menuOpen = null;
@@ -417,6 +429,19 @@ const ACCOUNTS = (() => {
               removeAccount(platform.id);
             }));
           }
+        }
+        // fixed 定位到按钮下方；下方空间不足则向上展开（最底部卡片也能完整显示）
+        const btnRect = menuBtn.getBoundingClientRect();
+        const menuH = menu.children.length * 38 + 12;
+        const spaceBelow = window.innerHeight - btnRect.bottom;
+        const openUp = spaceBelow < menuH + 10;
+        menu.style.right = Math.max(8, window.innerWidth - btnRect.right) + 'px';
+        if (openUp) {
+          menu.style.bottom = Math.max(8, window.innerHeight - btnRect.top + 6) + 'px';
+          menu.style.top = 'auto';
+        } else {
+          menu.style.top = (btnRect.bottom + 6) + 'px';
+          menu.style.bottom = 'auto';
         }
         actions.append(menu);
       }
