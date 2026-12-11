@@ -12,6 +12,23 @@ const ACCOUNTS = (() => {
   const { invoke, router, ui, state } = window.Yunx;
 
   /** 平台品牌色与徽标文字（网盘图标） */
+  /** 平台品牌 logo（取自原版 resources/logos，200x200 PNG） */
+  const LOGO_MAP = {
+    quark: 'quark', uc: 'uc', baidu: 'baidu', c139: 'c139', guangya: 'guangya',
+    lanzou: 'lanzou', pan115: 'pan115', pan123: '123pan', pan189: 'tianyi', xunlei: 'xunlei',
+    douyin: 'douyin', xhs: 'xhs', bilibili: 'bilibili', pixiv: 'pixiv',
+    kuaishou: 'kuaishou', weibo: 'weibo', acfun: 'acfun',
+  };
+  function platformLogo(platform, id) {
+    const key = LOGO_MAP[id];
+    if (!key) return null;
+    const img = document.createElement('img');
+    img.className = 'platform-logo-img';
+    img.src = 'assets/logos/logo_' + key + '.png';
+    img.alt = platform.label || id;
+    img.loading = 'lazy';
+    return img;
+  }
   const PLATFORM_META = {
     quark: { color: '#4F7CFF', text: '夸' },
     uc: { color: '#FF8C00', text: 'UC' },
@@ -890,12 +907,17 @@ const ACCOUNTS = (() => {
     if (view.listAnim) list.classList.add('list-enter');
     view.platforms.forEach((platform) => {
       const card = el('div', 'list-row clickable');
-      const meta = PLATFORM_META[platform.id] || { color: '#6750A4', text: '盘' };
-      const iconBox = el('div', 'platform-logo');
-      iconBox.style.background = meta.color + '22';
-      iconBox.style.color = meta.color;
-      iconBox.textContent = meta.text;
-      card.append(iconBox);
+      const logo = platformLogo(platform, platform.id);
+      if (logo) {
+        card.append(logo);
+      } else {
+        const meta = PLATFORM_META[platform.id] || { color: '#6750A4', text: '盘' };
+        const iconBox = el('div', 'platform-logo');
+        iconBox.style.background = meta.color + '22';
+        iconBox.style.color = meta.color;
+        iconBox.textContent = meta.text;
+        card.append(iconBox);
+      }
 
       const main = el('div', 'list-row-main');
       const titleRow = el('div', 'row');
@@ -987,11 +1009,16 @@ const ACCOUNTS = (() => {
     VIDEO_PLATFORMS.forEach((vp) => {
       const acc = (view.videoAccounts || {})[vp.id];
       const card = el('div', 'list-row clickable');
-      const iconBox = el('div', 'platform-logo');
-      iconBox.style.background = vp.color + '22';
-      iconBox.style.color = vp.color;
-      iconBox.textContent = vp.text;
-      card.append(iconBox);
+      const logo = platformLogo({ label: vp.label }, vp.id);
+      if (logo) {
+        card.append(logo);
+      } else {
+        const iconBox = el('div', 'platform-logo');
+        iconBox.style.background = vp.color + '22';
+        iconBox.style.color = vp.color;
+        iconBox.textContent = vp.text;
+        card.append(iconBox);
+      }
       const main = el('div', 'list-row-main');
       const titleRow = el('div', 'row');
       titleRow.append(el('div', 'list-row-title', vp.label));

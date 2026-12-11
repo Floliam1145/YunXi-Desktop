@@ -1216,6 +1216,7 @@ fn main() {
                 // 作废启动瞬间可能排队中的 resize 防抖任务（避免用初始配置尺寸覆盖记忆值）
                 RESIZE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             }
+
             // 主窗口尺寸变化时：内嵌登录视图跟随 + 记忆尺寸（防抖）
             if let Some(main_win) = app.get_window("main") {
                 let handle = app.handle().clone();
