@@ -1252,16 +1252,21 @@ $form.ForeColor = [System.Drawing.Color]::White
 $form.FormBorderStyle = 'None'
 $form.TopMost = $true
 
-# 圆角区域（无边框窗口手动裁圆角）
-$radius = 12
-$path = New-Object System.Drawing.Drawing2D.GraphicsPath
-$rect = $form.ClientRectangle
-$path.AddArc($rect.X, $rect.Y, $radius, $radius, 180, 90)
-$path.AddArc($rect.Right - $radius - 1, $rect.Y, $radius, $radius, 270, 90)
-$path.AddArc($rect.Right - $radius - 1, $rect.Bottom - $radius - 1, $radius, $radius, 0, 90)
-$path.AddArc($rect.X, $rect.Bottom - $radius - 1, $radius, $radius, 90, 90)
-$path.CloseFigure()
-$form.Region = New-Object System.Drawing.Region($path)
+# Win11 原生圆角（DWM，自带抗锯齿与阴影）
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public class DwmRound {
+  [DllImport("dwmapi.dll")]
+  public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+}
+'@
+$form.Add_Shown({
+  try {
+    $pref = 2  # DWMWCP_ROUND
+    [void][DwmRound]::DwmSetWindowAttribute($form.Handle, 33, [ref]$pref, 4)
+  } catch {}
+})
 
 $iconPath = Join-Path $PSScriptRoot 'app.ico'
 if (Test-Path $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {} }
