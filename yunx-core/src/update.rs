@@ -100,14 +100,24 @@ pub fn installer_asset(release: &ReleaseInfo) -> Option<&ReleaseAsset> {
 
 /// 查询最新 Release。include_prerelease=true 走列表接口取第一个非 draft。
 pub async fn fetch_latest(include_prerelease: bool) -> Result<ReleaseInfo> {
+    fetch_latest_with_token(include_prerelease, None).await
+}
+
+/// 同 [`fetch_latest`]，可带 GitHub Token（提高匿名限流额度）。
+pub async fn fetch_latest_with_token(
+    include_prerelease: bool,
+    token: Option<&str>,
+) -> Result<ReleaseInfo> {
     let client = reqwest::Client::builder()
         .user_agent("YunX-Desktop-UpdateCheck")
         .build()?;
-    let resp = client
+    let mut req = client
         .get(if include_prerelease { RELEASES_URL } else { LATEST_URL })
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await?;
+        .header("Accept", "application/vnd.github+json");
+    if let Some(t) = token.map(str::trim).filter(|t| !t.is_empty()) {
+        req = req.header("Authorization", format!("Bearer {t}"));
+    }
+    let resp = req.send().await?;
     let status = resp.status();
     if !status.is_success() {
         let reason = match status.as_u16() {

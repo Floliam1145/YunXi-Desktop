@@ -277,9 +277,15 @@ async fn fetch_release(engine: &str) -> Result<Release> {
     build_release(spec, &json)
 }
 
-/// GitHub Token：可以从 `YUNX_GITHUB_TOKEN` / `GITHUB_TOKEN` 读（统一走环境变量，
-/// 避免本模块反向依赖 settings.rs 的持久化格式）
+/// GitHub Token：优先读设置页保存的 token，环境变量兜底。
 fn github_token() -> Option<String> {
+    let from_settings = crate::settings::Settings::load()
+        .github_token
+        .trim()
+        .to_string();
+    if !from_settings.is_empty() {
+        return Some(from_settings);
+    }
     ["YUNX_GITHUB_TOKEN", "GITHUB_TOKEN"]
         .iter()
         .find_map(|key| {

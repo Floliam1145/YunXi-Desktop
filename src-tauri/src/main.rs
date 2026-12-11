@@ -1147,9 +1147,14 @@ fn settings_set(key: String, value: String) -> serde_json::Value {
 
 #[tauri::command]
 async fn check_update() -> Result<serde_json::Value, String> {
-    let release = yunx_core::update::fetch_latest(false)
-        .await
-        .map_err(|e| e.to_string())?;
+    let settings = yunx_core::settings::Settings::load();
+    let token = settings.github_token.trim().to_string();
+    let release = yunx_core::update::fetch_latest_with_token(
+        false,
+        if token.is_empty() { None } else { Some(token.as_str()) },
+    )
+    .await
+    .map_err(|e| e.to_string())?;
     let current = env!("CARGO_PKG_VERSION");
     // 找自动升级用的安装包资产（NSIS setup.exe）；没有则退化为打开发布页
     let setup = release
@@ -1207,14 +1212,27 @@ async fn update_apply(app: tauri::AppHandle, url: String) -> Result<(), String> 
             .map(|p| std::path::PathBuf::from(p).join("YunXi").join("yunx-desktop.exe")),
         std::env::current_exe().ok(),
     ];
-    for candidate in candidates.into_iter().flatten() {
-        if candidate.is_file() {
-            let _ = std::process::Command::new(&candidate).spawn();
-            break;
-        }
-    }
+    let new_exe = candidates
+        .into_iter()
+        .flatten()
+        .find(|c| c.is_file())
+        .ok_or("找不到安装后的程序文件")?;
+    // 延迟启动脚本：等当前进程退出后再启动新版本，避免文件占用/竞态
+    let script = tmp_dir.join("restart.cmd");
+    let _ = std::fs::write(
+        &script,
+        format!(
+            "@echo off\r\ntimeout /t 2 /nobreak >nul\r\nstart \"\" \"{}\"\r\ndel /f /q \"%~f0\"\r\n",
+            new_exe.display()
+        ),
+    );
+    let mut cmd = std::process::Command::new("cmd");
+    #[cfg(target_os = "windows")]
+    no_window(&mut cmd);
+    let _ = cmd.args(["/c", script.to_string_lossy().as_ref()]).spawn();
     let _ = std::fs::remove_file(&setup);
-    // 退出当前进程，让新版本接管
+    // 稍等脚本就绪后退出当前进程
+    std::thread::sleep(std::time::Duration::from_millis(400));
     app.exit(0);
     Ok(())
 }
@@ -1519,6 +1537,7 @@ fn main() {
                     let _ = win.set_focus();
                 }
             }
+
 
             // 主窗口尺寸变化时：内嵌登录视图跟随 + 记忆尺寸（防抖）
             if let Some(main_win) = app.get_window("main") {
