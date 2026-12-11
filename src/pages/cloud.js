@@ -25,6 +25,17 @@ const ACCOUNTS = (() => {
     xunlei: { color: '#00A9FF', text: '雷' },
   };
 
+  /* 视频平台（对齐原版 VideoPlatform）：只存 Cookie，无文件浏览 */
+  const VIDEO_PLATFORMS = [
+    { id: 'douyin', label: '抖音', color: '#EE1B3C', text: '抖', needLogin: true, manual: false },
+    { id: 'xhs', label: '小红书', color: '#FF2442', text: '红', needLogin: true, manual: false },
+    { id: 'bilibili', label: '哔哩哔哩', color: '#00A1D6', text: 'B', needLogin: true, manual: false },
+    { id: 'pixiv', label: 'Pixiv', color: '#0096FA', text: 'P', needLogin: true, manual: true },
+    { id: 'kuaishou', label: '快手', color: '#FF7700', text: '快', needLogin: false, manual: false },
+    { id: 'weibo', label: '微博', color: '#E6162D', text: '微', needLogin: false, manual: false },
+    { id: 'acfun', label: 'AcFun', color: '#FD4C5C', text: 'A', needLogin: false, manual: false },
+  ];
+
   const FALLBACK = [
     { id: 'quark', label: '夸克' },
     { id: 'uc', label: 'UC' },
@@ -51,6 +62,8 @@ const ACCOUNTS = (() => {
     dirLoading: false,
     error: '',
     menuOpen: null, // 展开「…」菜单的平台 id
+    videoMenuOpen: null, // 视频平台「…」菜单
+    videoAccounts: undefined, // 视频平台登录态（undefined=未加载）
     menuX: 0,
     menuY: 0,
   };
@@ -116,10 +129,28 @@ const ACCOUNTS = (() => {
     return state.settings || {};
   }
   function platformOf(id) {
-    return view.platforms.find((p) => p.id === id) || { id, label: id, logged_in: false, nickname: '' };
+    const found = view.platforms.find((p) => p.id === id);
+    if (found) return found;
+    const vp = VIDEO_PLATFORMS.find((p) => p.id === id);
+    if (vp) return { id: vp.id, label: vp.label, logged_in: false, nickname: '' };
+    return { id, label: id, logged_in: false, nickname: '' };
   }
 
   /* ---------------- 数据 ---------------- */
+  async function loadVideoAccounts() {
+    try {
+      const rows = await invoke('video_accounts');
+      const map = {};
+      (Array.isArray(rows) ? rows : []).forEach((r) => {
+        map[String(r.platform).toLowerCase()] = r;
+      });
+      view.videoAccounts = map;
+    } catch (_) {
+      view.videoAccounts = {};
+    }
+    render();
+  }
+
   async function loadPlatforms() {
     view.loading = true;
     render();
@@ -657,7 +688,11 @@ const ACCOUNTS = (() => {
           } catch (_) {}
         }
         toast('登录成功，账号已保存', 'success');
-        await loadPlatforms();
+        if (VIDEO_PLATFORMS.some((p) => p.id === session.platform)) {
+          await loadVideoAccounts();
+        } else {
+          await loadPlatforms();
+        }
         if (session.enterBrowse) {
           // 点卡片发起：登录成功后进入该网盘浏览
           const p = platformOf(session.platform);
@@ -816,11 +851,12 @@ const ACCOUNTS = (() => {
     if (view.mode === 'browse') renderBrowse(host);
     else renderList(host);
     // 菜单打开时：点页面其它位置关闭
-    if (view.menuOpen) {
+    if (view.menuOpen || view.videoMenuOpen) {
       setTimeout(() => {
         const close = (e) => {
           if (!e.target.closest || (!e.target.closest('.dropdown-menu') && !e.target.closest('button.icon-btn'))) {
             view.menuOpen = null;
+            view.videoMenuOpen = null;
             render();
           }
           document.removeEventListener('click', close);
@@ -934,6 +970,109 @@ const ACCOUNTS = (() => {
     const tip = el('div', 'hint');
     tip.textContent = '点网盘卡片可登录并浏览个人盘；登录后可在「⋯」里管理多个账号。';
     host.append(tip);
+
+    // —— 视频平台分区 ——
+    host.append(el('div', 'section-title', '视频平台'));
+    const vlist = el('div', 'list');
+    (view.videoAccounts === undefined ? [] : Object.keys(view.videoAccounts)).length; // 保持引用
+    VIDEO_PLATFORMS.forEach((vp) => {
+      const acc = (view.videoAccounts || {})[vp.id];
+      const card = el('div', 'list-row clickable');
+      const iconBox = el('div', 'platform-logo');
+      iconBox.style.background = vp.color + '22';
+      iconBox.style.color = vp.color;
+      iconBox.textContent = vp.text;
+      card.append(iconBox);
+      const main = el('div', 'list-row-main');
+      const titleRow = el('div', 'row');
+      titleRow.append(el('div', 'list-row-title', vp.label));
+      if (acc) titleRow.append(el('span', 'badge badge-ok', '已登录'));
+      else if (!vp.needLogin) titleRow.append(el('span', 'badge', '无需登录'));
+      main.append(titleRow);
+      main.append(
+        el(
+          'div',
+          'list-row-sub',
+          acc
+            ? (acc.nickname || '已保存登录态')
+            : vp.needLogin
+              ? (vp.manual ? '点击手动填写 Cookie' : '点击网页登录后可解析高清/受限内容')
+              : '匿名即可解析，无需登录'
+        )
+      );
+      card.append(main);
+      card.addEventListener('click', () => {
+        if (!vp.needLogin) {
+          toast(vp.label + ' 无需登录，匿名即可解析', 'info');
+          return;
+        }
+        if (acc) {
+          toast(vp.label + ' 已登录' + (acc.nickname ? '（' + acc.nickname + '）' : ''), 'info');
+          return;
+        }
+        if (vp.manual) startManualCookie({ id: vp.id, label: vp.label });
+        else startLogin(vp.id, false);
+      });
+      // 「⋯」菜单：登录 / 退出登录
+      const actions = el('div', 'row relative');
+      const menuBtn = button('⋯', 'icon-btn', (e) => {
+        e.stopPropagation();
+        view.videoMenuOpen = view.videoMenuOpen === vp.id ? null : vp.id;
+        const rect = e.currentTarget.getBoundingClientRect();
+        view.menuX = rect.right;
+        view.menuY = rect.bottom;
+        render();
+      });
+      actions.append(menuBtn);
+      if (view.videoMenuOpen === vp.id) {
+        const menu = el('div', 'dropdown-menu');
+        if (vp.needLogin) {
+          if (acc) {
+            menu.append(button('重新登录', 'dropdown-item', () => {
+              view.videoMenuOpen = null;
+              if (vp.manual) startManualCookie({ id: vp.id, label: vp.label });
+              else startLogin(vp.id, false);
+            }));
+            menu.append(button('退出登录', 'dropdown-item danger', async () => {
+              view.videoMenuOpen = null;
+              try {
+                await invoke('account_remove', { platform: vp.id, accountId: null });
+                toast('已退出 ' + vp.label, 'info');
+                loadVideoAccounts();
+              } catch (e) {
+                toast('退出失败：' + errText(e), 'error');
+              }
+            }));
+          } else {
+            menu.append(button(vp.manual ? '手动填 Cookie' : '网页登录', 'dropdown-item', () => {
+              view.videoMenuOpen = null;
+              if (vp.manual) startManualCookie({ id: vp.id, label: vp.label });
+              else startLogin(vp.id, false);
+            }));
+          }
+        } else {
+          menu.append(button('无需登录', 'dropdown-item', () => {
+            view.videoMenuOpen = null;
+            render();
+          }));
+        }
+        const menuH = menu.children.length * 38 + 12;
+        const spaceBelow = window.innerHeight - view.menuY;
+        menu.style.right = Math.max(8, window.innerWidth - view.menuX) + 'px';
+        if (spaceBelow < menuH + 10) {
+          menu.style.bottom = Math.max(8, window.innerHeight - view.menuY + 6) + 'px';
+          menu.style.top = 'auto';
+        } else {
+          menu.style.top = view.menuY + 6 + 'px';
+          menu.style.bottom = 'auto';
+        }
+        actions.append(menu);
+      }
+      card.append(actions);
+      vlist.append(card);
+    });
+    host.append(vlist);
+    if (view.videoAccounts === undefined) loadVideoAccounts();
   }
 
   function renderBrowse(host) {

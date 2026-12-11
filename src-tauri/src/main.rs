@@ -334,7 +334,19 @@ fn download_headers(platform: &str, cookie: &str) -> Vec<(String, String)> {
 // ---------------- 视频平台解析 ----------------
 
 #[tauri::command]
-async fn video_parse(url: String, cookie: String) -> Result<serde_json::Value, String> {
+async fn video_parse(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+    url: String,
+    cookie: String,
+) -> Result<serde_json::Value, String> {
+    // Cookie 为空时自动取该视频平台已保存的登录态（账号页登录过就用上）
+    let cookie = if cookie.trim().is_empty() {
+        yunx_core::video::detect(&url)
+            .map(|p| accounts.to_cookie(p.name()))
+            .unwrap_or_default()
+    } else {
+        cookie
+    };
     let info = yunx_core::video::parse(&url, &cookie)
         .await
         .map_err(|e| e.to_string())?;
@@ -526,6 +538,26 @@ fn account_set(
     account_id: String,
 ) {
     accounts.set_active(&platform, &account_id);
+}
+
+/// 视频平台账号列表（每个平台一条：已登录/昵称）。
+#[tauri::command]
+fn video_accounts(
+    accounts: tauri::State<'_, Arc<yunx_core::accounts::AccountStore>>,
+) -> Vec<serde_json::Value> {
+    const PLATFORMS: [&str; 7] = ["douyin", "xhs", "bilibili", "pixiv", "kuaishou", "weibo", "acfun"];
+    PLATFORMS
+        .iter()
+        .filter_map(|p| {
+            accounts.active(p).map(|acc| {
+                serde_json::json!({
+                    "platform": p,
+                    "nickname": acc.nickname,
+                    "updatedAt": acc.updated_at,
+                })
+            })
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -924,9 +956,30 @@ async fn login_poll(
         }
     }
     // 2) 内嵌 webview 存在：cookie 型平台按「该平台域」的 Cookie 自动判定；
-    //    token 型平台（123/光鸭/迅雷）凭证在 localStorage，等用户点「已完成登录」
+    //    token 型平台（123/光鸭/迅雷）凭证在 localStorage，等用户点「已完成登录」；
+    //    视频平台（抖音/小红书/B站）按任意非空 Cookie 判定。
     if let Some(wv) = app.get_webview("login-webview") {
         let up = platform.to_uppercase();
+        if yunx_core::login::is_video_platform(&up) {
+            // 视频平台：抓该平台登录域的全部 cookie
+            let login_url = yunx_core::login::login_url(&up)
+                .and_then(|u| u.parse::<tauri::Url>().ok());
+            let cookies = match login_url {
+                Some(url) => wv.cookies_for_url(url).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let cookie_str = cookies
+                .iter()
+                .map(|c| format!("{}={}", c.name(), c.value()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            if yunx_core::login::is_video_logged_in(&up, &cookie_str) {
+                hub.complete(&session_id, cookie_str.clone());
+                close_login_webview(&app);
+                return Ok(serde_json::json!({ "status": "logged_in", "cookie": cookie_str }));
+            }
+            return Ok(serde_json::json!({ "status": "waiting", "cookie": "" }));
+        }
         if !yunx_core::login::is_token_platform(&up) {
             // 只取登录域自身的 cookie（避免其它已登录网盘的 cookie 造成误判）
             let login_url = yunx_core::login::login_url(&up)
@@ -1321,6 +1374,7 @@ fn main() {
             account_set,
             account_password_login,
             account_sms_send,
+            video_accounts,
             account_sms_login,
             account_remove,
             account_save,

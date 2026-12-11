@@ -238,8 +238,30 @@ pub fn login_url(platform: &str) -> Option<&'static str> {
         "PAN115" => Some("https://115.com/"),
         "XUNLEI" => Some("https://pan.xunlei.com/"),
         "TIANYI" => Some("https://cloud.189.cn/web/login.html"),
+        // —— 视频平台（Cookie 型，登录后解析带 Cookie 提升清晰度/可解析性）——
+        "DOUYIN" => Some("https://www.douyin.com/"),
+        "XHS" => Some("https://www.xiaohongshu.com/login"),
+        "BILIBILI" => Some("https://passport.bilibili.com/login"),
         _ => None,
     }
+}
+
+/// 视频平台登录成功判定（简化：非空即算；真实有效性由解析接口兜底）。
+pub fn is_video_platform(platform: &str) -> bool {
+    matches!(
+        normalize_platform(platform).as_str(),
+        "DOUYIN" | "XHS" | "KUAISHOU" | "WEIBO" | "ACFUN" | "BILIBILI" | "PIXIV"
+    )
+}
+
+/// 视频平台是否为「手动填 Cookie」型（Pixiv：网页登录必然被风控拒绝）。
+pub fn is_video_manual_cookie(platform: &str) -> bool {
+    normalize_platform(platform) == "PIXIV"
+}
+
+/// 视频平台 Cookie 判定：非空即视为有凭证（各平台 Cookie 字段不同，不一一声明）。
+pub fn is_video_logged_in(platform: &str, cookie: &str) -> bool {
+    is_video_platform(platform) && !cookie.trim().is_empty()
 }
 
 /// 从 Cookie 串判定登录成功（对齐 Kotlin 各 `isValidCookie` / BrowserLogin 的判定条件）。
