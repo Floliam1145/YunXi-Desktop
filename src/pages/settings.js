@@ -239,20 +239,20 @@ const SETTINGS = (() => {
     wrap.append(card);
 
     if (sectionId === 'download') {
-      // —— 引擎选择：一个概念，选中哪个引擎下面就是哪个的详情 ——
+      // —— 引擎：一行三选一，选中项下方一行状态 + 操作 ——
       card.append(sectionLabel('下载引擎'));
-      const engineStatusText = (id) => {
+      const engineState = (id) => {
         if (id === 'builtin') return '内置';
         const st = view.engine[id] || {};
         if (!st.installed) return '未安装';
-        return st.running ? '运行中' : '已装';
+        return st.running ? '运行中' : '已安装';
       };
       card.append(
         segmented(
           [
-            { label: '内置分片（' + engineStatusText('builtin') + '）', value: 'builtin' },
-            { label: 'Aria2（' + engineStatusText('aria2') + '）', value: 'aria2' },
-            { label: 'Gopeed（' + engineStatusText('gopeed') + '）', value: 'gopeed' },
+            { label: '内置', value: 'builtin' },
+            { label: 'Aria2', value: 'aria2' },
+            { label: 'Gopeed', value: 'gopeed' },
           ],
           String(settings().engine || 'builtin'),
           async (v) => {
@@ -261,89 +261,43 @@ const SETTINGS = (() => {
           }
         )
       );
-
       const current = String(settings().engine || 'builtin');
-      const currentLabel = current === 'builtin' ? '内置分片引擎' : current === 'aria2' ? 'Aria2' : 'Gopeed';
-      const currentState = (() => {
-        if (current === 'builtin') return '内置（无需部署）';
-        const st = view.engine[current] || {};
-        if (!st.installed) return '未安装（使用前需一键准备）';
-        return st.running ? '运行中' : '已安装（未启动）';
-      })();
-      const nowRow = el('div', 'row');
-      nowRow.append(el('span', 'badge badge-ok', '当前使用'));
-      nowRow.append(el('span', 'list-row-sub', currentLabel + ' · ' + currentState));
-      card.append(nowRow);
-      const ENGINE_DETAILS = {
-        builtin: {
-          desc: '内置分片引擎：Range 多线程 + 写后校验，服务器不支持 Range 时自动回退单流。无需部署，开箱即用。',
-        },
-        aria2: {
-          desc: 'Aria2：独立的多线程下载引擎（JSON-RPC 控制，随机端口 + 访问令牌），支持多连接与断点续传，适合大文件。',
-        },
-        gopeed: {
-          desc: 'Gopeed：现代下载库（REST API 控制），支持多协议，可作为备用引擎。',
-        },
-      };
-      const detail = ENGINE_DETAILS[current];
-      const box = el('div', 'card-flat stack engine-card');
-      const top = el('div', 'row-between');
-      const nameBox = el('div', 'grow');
-      const titleRow = el('div', 'row');
-      titleRow.append(el('div', 'list-row-title', current === 'builtin' ? '内置分片引擎' : current === 'aria2' ? 'Aria2' : 'Gopeed'));
-      titleRow.append(el('span', 'badge badge-ok', '当前使用中'));
-      if (current !== 'builtin') {
-        const st = view.engine[current] || {};
-        if (st.installed) titleRow.append(el('span', 'badge badge-ok', '已安装'));
-        else titleRow.append(el('span', 'badge', '未安装'));
-        if (st.running) titleRow.append(el('span', 'badge badge-ok', '运行中'));
-      }
-      nameBox.append(titleRow);
       if (current === 'builtin') {
-        nameBox.append(el('div', 'list-row-sub', '无需部署'));
+        card.append(el('div', 'list-row-sub', '无需部署 · Range 多线程 + 写后校验'));
       } else {
         const st = view.engine[current] || {};
-        nameBox.append(el('div', 'list-row-sub', st.installed ? '版本 ' + (st.version || '未知') : '尚未部署'));
-      }
-      top.append(nameBox);
-      const actions = el('div', 'row');
-      if (current !== 'builtin') {
-        const st = view.engine[current] || {};
         const busyKey = current + ':prepare';
+        const row = el('div', 'row-between');
+        const info = el('div', 'row');
+        info.append(el('span', st.installed ? 'badge badge-ok' : 'badge', engineState(current)));
+        if (st.installed) info.append(el('span', 'list-row-sub', 'v' + (st.version || '?')));
+        if (st.path) {
+          const pathEl = el('span', 'list-row-sub engine-path-inline', st.path);
+          pathEl.title = st.path;
+          info.append(pathEl);
+        }
+        row.append(info);
+        const btns = el('div', 'row');
         if (!st.installed) {
           const b = button(view.busy[busyKey] ? '准备中…' : '一键准备', 'btn btn-sm', () => engineAction(current, 'prepare'));
           if (view.busy[busyKey]) b.disabled = true;
-          actions.append(b);
+          btns.append(b);
         } else {
-          if (st.running) actions.append(button('停止', 'btn btn-sm btn-outline', () => engineAction(current, 'stop')));
-          else actions.append(button('启动', 'btn btn-sm', () => engineAction(current, 'start')));
-          actions.append(button(view.busy[busyKey] ? '更新中…' : '检查更新', 'btn btn-sm btn-ghost', () => engineAction(current, 'prepare')));
+          btns.append(button(st.running ? '停止' : '启动', 'btn btn-sm btn-outline', () => engineAction(current, st.running ? 'stop' : 'start')));
+          btns.append(button(view.busy[busyKey] ? '更新中…' : '检查更新', 'btn btn-sm btn-ghost', () => engineAction(current, 'prepare')));
         }
+        row.append(btns);
+        card.append(row);
       }
-      top.append(actions);
-      box.append(top);
-      box.append(el('div', 'hint', detail.desc));
-      if (current !== 'builtin') {
-        const st = view.engine[current] || {};
-        if (st.path) {
-          const pathLine = el('div', 'engine-path');
-          pathLine.textContent = '路径：' + st.path;
-          pathLine.title = st.path;
-          box.append(pathLine);
-        }
-      }
-      card.append(box);
-      card.append(el('div', 'hint', '下载页/解析页会使用这里选中的引擎；aria2/gopeed 未安装时可一键部署（GitHub 下载 → sha256 校验 → 解压）。'));
 
       card.append(el('div', 'divider'));
+      // —— 线程数：滑块 + 数字 + 3 个常用档位 ——
       card.append(sectionLabel('线程数'));
-      // 对数滑块 + 数字输入：滑块全程细腻（每拖一格翻倍），输入框可精确填 1~2048
       const MAX_THREADS = 2048;
       let threadVal = Math.max(1, Math.min(MAX_THREADS, Number(settings().threads || 8)));
-      const logger = (n) => Math.log2(Math.max(1, n)); // 1..2048 -> 0..11
+      const logger = (n) => Math.log2(Math.max(1, n));
       const pctOf = (n) => (logger(n) / logger(MAX_THREADS)) * 100;
       const threadOf = (pct) => Math.round(Math.pow(2, (pct / 100) * logger(MAX_THREADS)));
-
       const threadRow = el('div', 'thread-row');
       threadRow.append(el('span', 'hint', '少'));
       const slider = document.createElement('input');
@@ -357,9 +311,7 @@ const SETTINGS = (() => {
       numInput.min = '1';
       numInput.max = String(MAX_THREADS);
       numInput.className = 'input thread-num';
-      numInput.value = String(threadVal);
       threadRow.append(slider, el('span', 'hint', '多'), numInput, el('span', 'hint', '线程'));
-
       const updateFill = (pct) => slider.style.setProperty('--fill', pct.toFixed(1) + '%');
       const syncFromValue = (n) => {
         threadVal = Math.max(1, Math.min(MAX_THREADS, Math.round(Number(n) || 1)));
@@ -367,23 +319,10 @@ const SETTINGS = (() => {
         const pct = pctOf(threadVal);
         slider.value = String(pct);
         updateFill(pct);
-        [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === threadVal));
       };
-      const preset = el('div', 'chips');
-      [8, 16, 32, 64, 128, 256, 512, 1024, 2048].forEach((n) => {
-        const b = button(String(n), 'chip chip-outline', () => {
-          syncFromValue(n);
-          setSetting('threads', String(threadVal));
-        });
-        b.dataset.n = String(n);
-        preset.append(b);
-      });
-
       slider.addEventListener('input', () => {
-        const n = threadOf(Number(slider.value));
-        numInput.value = String(n);
+        numInput.value = String(threadOf(Number(slider.value)));
         updateFill(Number(slider.value));
-        [...preset.children].forEach((c) => c.classList.toggle('chip-primary', Number(c.dataset.n) === n));
       });
       slider.addEventListener('change', () => {
         threadVal = threadOf(Number(slider.value));
@@ -395,18 +334,18 @@ const SETTINGS = (() => {
       });
       syncFromValue(threadVal);
       card.append(threadRow);
-      card.append(preset);
-      card.append(el('div', 'hint', '滑块按对数刻度（每拖一格翻倍），最多 2048；也可在右侧数字框直接输入精确值。建议 8~64，超大值仅适合极大带宽。'));
+      card.append(el('div', 'hint', '建议 8~64；超大值仅适合极大带宽。'));
+
       card.append(el('div', 'divider'));
+      // —— 保存目录 ——
       card.append(sectionLabel('保存目录'));
       const dirRow = el('div', 'row');
-      const input = el('input', 'input');
-      input.placeholder = '留空使用系统临时目录';
-      input.value = String(view.saveDir || settings().save_dir || '');
-      input.addEventListener('change', () => {
-        setSetting('save_dir', input.value.trim());
+      const dirInput = el('input', 'input');
+      dirInput.placeholder = '留空使用系统临时目录';
+      dirInput.value = String(view.saveDir || settings().save_dir || '');
+      dirInput.addEventListener('change', () => {
+        setSetting('save_dir', dirInput.value.trim());
       });
-      dirRow.append(input);
       const pickBtn = button('选择…', 'btn btn-sm btn-outline', async () => {
         try {
           let picked = null;
@@ -416,7 +355,7 @@ const SETTINGS = (() => {
             picked = await invoke('pick_directory');
           }
           if (picked) {
-            input.value = String(picked);
+            dirInput.value = String(picked);
             await setSetting('save_dir', String(picked));
             toast('保存目录已更新', 'success');
           }
@@ -424,16 +363,16 @@ const SETTINGS = (() => {
           toast('选择目录失败：' + errText(err), 'error');
         }
       });
-      dirRow.append(pickBtn);
+      dirRow.append(dirInput, pickBtn);
       card.append(dirRow);
-      card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
 
       card.append(el('div', 'divider'));
+      // —— 夸克免转存 ——
       card.append(sectionLabel('夸克免转存下载'));
       const noSaveRow = el('div', 'row-between');
       const noSaveLeft = el('div', 'grow');
       noSaveLeft.append(el('div', 'list-row-title', '免转存获取下载链接'));
-      noSaveLeft.append(el('div', 'list-row-sub', '直接换下载直链，不把文件转存进你的网盘（推荐）'));
+      noSaveLeft.append(el('div', 'list-row-sub', '直接换直链，不写入你的网盘（推荐）'));
       noSaveRow.append(noSaveLeft);
       const noSaveToggle = button('', 'switch', () => {});
       noSaveToggle.setAttribute('role', 'switch');
@@ -450,7 +389,6 @@ const SETTINGS = (() => {
       });
       noSaveRow.append(noSaveToggle);
       card.append(noSaveRow);
-      card.append(el('div', 'hint', '关闭后改为「转存到临时目录再取链」；若转存失败，下载时会提示是否改用免转存。'));
     } else if (sectionId === 'network') {
       card.append(sectionLabel('GitHub 镜像前缀'));
       const mirror = el('input', 'input');
