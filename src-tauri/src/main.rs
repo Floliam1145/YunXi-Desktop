@@ -1233,25 +1233,35 @@ const WEBVIEW2_UI_SCRIPT: &str = r#"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
-$form = New-Object System.Windows.Forms.Form
-$form.Text = 'YunXi'
-$form.ClientSize = New-Object System.Drawing.Size(540, 150)
-$form.StartPosition = 'CenterScreen'
-$form.BackColor = [System.Drawing.Color]::FromArgb(18, 16, 26)
-$form.ForeColor = [System.Drawing.Color]::White
-$form.FormBorderStyle = 'FixedSingle'
-$form.MaximizeBox = $false
-$form.MinimizeBox = $false
-$form.TopMost = $true
-
+Add-Type -AssemblyName System.Drawing.Drawing2D
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
-public class DwmDark {
-  [DllImport("dwmapi.dll")]
-  public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+public class DragWin {
+  [DllImport("user32.dll")] public static extern bool ReleaseCapture();
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, int wParam, int lParam);
 }
 '@
+
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'YunXi'
+$form.ClientSize = New-Object System.Drawing.Size(540, 168)
+$form.StartPosition = 'CenterScreen'
+$form.BackColor = [System.Drawing.Color]::FromArgb(32, 32, 32)
+$form.ForeColor = [System.Drawing.Color]::White
+$form.FormBorderStyle = 'None'
+$form.TopMost = $true
+
+# 圆角区域（无边框窗口手动裁圆角）
+$radius = 12
+$path = New-Object System.Drawing.Drawing2D.GraphicsPath
+$rect = $form.ClientRectangle
+$path.AddArc($rect.X, $rect.Y, $radius, $radius, 180, 90)
+$path.AddArc($rect.Right - $radius - 1, $rect.Y, $radius, $radius, 270, 90)
+$path.AddArc($rect.Right - $radius - 1, $rect.Bottom - $radius - 1, $radius, $radius, 0, 90)
+$path.AddArc($rect.X, $rect.Bottom - $radius - 1, $radius, $radius, 90, 90)
+$path.CloseFigure()
+$form.Region = New-Object System.Drawing.Region($path)
 
 $iconPath = Join-Path $PSScriptRoot 'app.ico'
 if (Test-Path $iconPath) { try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch {} }
@@ -1261,14 +1271,23 @@ $sub.Text = '正在准备运行环境：正在自动安装 WebView2 组件（约
 $sub.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9.5)
 $sub.ForeColor = [System.Drawing.Color]::FromArgb(196, 190, 208)
 $sub.AutoSize = $false
-$sub.Size = New-Object System.Drawing.Size(484, 44)
-$sub.Location = New-Object System.Drawing.Point(30, 34)
+$sub.Size = New-Object System.Drawing.Size(448, 44)
+$pic = New-Object System.Windows.Forms.PictureBox
+$pic.Size = New-Object System.Drawing.Size(26, 26)
+$pic.Location = New-Object System.Drawing.Point(30, 26)
+$pic.SizeMode = 'Zoom'
+if (Test-Path $iconPath) {
+  try { $pic.Image = (New-Object System.Drawing.Icon($iconPath, 32, 32)).ToBitmap() } catch {}
+}
+$form.Controls.Add($pic)
+
+$sub.Location = New-Object System.Drawing.Point(66, 30)
 $form.Controls.Add($sub)
 
 $bar = New-Object System.Windows.Forms.ProgressBar
 $bar.Style = 'Marquee'
 $bar.MarqueeAnimationSpeed = 24
-$bar.Location = New-Object System.Drawing.Point(30, 96)
+$bar.Location = New-Object System.Drawing.Point(30, 108)
 $bar.Size = New-Object System.Drawing.Size(480, 12)
 $form.Controls.Add($bar)
 
@@ -1277,7 +1296,7 @@ $hint.Text = '如弹出权限确认窗口，请点击「是」以完成安装'
 $hint.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 8.5)
 $hint.ForeColor = [System.Drawing.Color]::FromArgb(150, 145, 165)
 $hint.AutoSize = $true
-$hint.Location = New-Object System.Drawing.Point(30, 122)
+$hint.Location = New-Object System.Drawing.Point(30, 136)
 $form.Controls.Add($hint)
 
 $installJob = Start-Job -ScriptBlock {
@@ -1289,13 +1308,10 @@ $installJob = Start-Job -ScriptBlock {
   } catch { }
 }
 
-$form.Add_Shown({
-  try {
-    $d = 1
-    [void][DwmDark]::DwmSetWindowAttribute($form.Handle, 20, [ref]$d, 4)
-    [void][DwmDark]::DwmSetWindowAttribute($form.Handle, 19, [ref]$d, 4)
-  } catch {}
-})
+$dragHandler = {
+  [void][DragWin]::ReleaseCapture()
+  [void][DragWin]::SendMessage($form.Handle, 0xA1, 0x2, 0)
+}
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 400
@@ -1306,6 +1322,10 @@ $timer.Add_Tick({
   }
 })
 $timer.Start()
+$form.Add_MouseDown($dragHandler)
+$sub.Add_MouseDown($dragHandler)
+$hint.Add_MouseDown($dragHandler)
+$bar.Add_MouseDown($dragHandler)
 [void]$form.ShowDialog()
 "#;
 
