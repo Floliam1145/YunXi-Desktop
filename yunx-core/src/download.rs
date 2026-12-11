@@ -169,21 +169,12 @@ where
     };
     tokio::fs::create_dir_all(dir).await.ok();
     let target = dir.join(file_name);
-    // 分片数取「线程数」与「文件大小 / 最小分片」的较小值：
-    // 线程数设很大时（如 4096），若真按一线程一请求会产生海量微小 Range 请求，
-    // 导致连接/文件句柄耗尽、服务器拒绝而整体失败。每片至少 512KB。
-    const MIN_CHUNK: u64 = 512 * 1024;
-    const MAX_PARTS: u64 = 4096;
-    let requested = threads.clamp(1, 16384) as u64;
-    let parts = requested.min((total / MIN_CHUNK).max(1)).min(MAX_PARTS);
-    let chunk = total.div_ceil(parts);
-    // 并发上限：同时在飞的 HTTP 请求数（避免瞬时打满连接）
-    let permits = parts.min(128).max(1) as usize;
-    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(permits));
+    let threads = threads.clamp(1, 16384) as u64;
+    let chunk = total.div_ceil(threads);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<u64>();
 
     let mut handles = Vec::new();
-    for i in 0..parts {
+    for i in 0..threads {
         let start = i * chunk;
         if start >= total {
             break;
@@ -193,9 +184,7 @@ where
         let url = url.to_string();
         let headers = headers.to_vec();
         let tx = tx.clone();
-        let sem = sem.clone();
         handles.push(tokio::spawn(async move {
-            let _permit = sem.acquire().await;
             download_part(&url, &headers, start, end, &part, tx).await
         }));
     }
@@ -216,7 +205,7 @@ where
         let inner = r.context("分片任务崩溃")?;
         if let Err(e) = inner {
             // 清理分片临时文件
-            for i in 0..parts {
+            for i in 0..threads {
                 let _ = tokio::fs::remove_file(dir.join(format!(".{file_name}.part{i}"))).await;
             }
             return Err(e);
@@ -225,7 +214,7 @@ where
 
     // 合并分片
     let mut out = tokio::fs::File::create(&target).await.context("create target")?;
-    for i in 0..parts {
+    for i in 0..threads {
         let part = dir.join(format!(".{file_name}.part{i}"));
         if !part.is_file() {
             continue;
