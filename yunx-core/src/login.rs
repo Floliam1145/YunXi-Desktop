@@ -259,9 +259,31 @@ pub fn is_video_manual_cookie(platform: &str) -> bool {
     normalize_platform(platform) == "PIXIV"
 }
 
-/// 视频平台 Cookie 判定：非空即视为有凭证（各平台 Cookie 字段不同，不一一声明）。
+/// 视频平台登录成功判定（严格）：必须出现该平台「登录后才会下发」的会话 Cookie。
+///
+/// 不能只看非空——登录页/首页在未登录时也会下发一堆匿名 Cookie（buvid3/ttwid/a1 等），
+/// 非空判定会在用户还没登录时就误报成功。
+///
+/// | 平台 | 登录标识 |
+/// |---|---|
+/// | BILIBILI | `SESSDATA` |
+/// | DOUYIN | `sessionid` / `sid_guard` |
+/// | XHS | `web_session` |
+/// | PIXIV | `PHPSESSID` |
+/// | KUAISHOU / WEIBO / ACFUN | 免登录平台（真值仅用于手动填 Cookie 保存） |
 pub fn is_video_logged_in(platform: &str, cookie: &str) -> bool {
-    is_video_platform(platform) && !cookie.trim().is_empty()
+    if !is_video_platform(platform) || cookie.trim().is_empty() {
+        return false;
+    }
+    match normalize_platform(platform).as_str() {
+        "BILIBILI" => has_cookie_value(cookie, "SESSDATA"),
+        "DOUYIN" => has_cookie_value(cookie, "sessionid") || has_cookie_value(cookie, "sid_guard"),
+        "XHS" => has_cookie_value(cookie, "web_session"),
+        "PIXIV" => has_cookie_value(cookie, "PHPSESSID"),
+        // 免登录平台：解析不依赖登录态，手动填 Cookie 时视为有效
+        "KUAISHOU" | "WEIBO" | "ACFUN" => true,
+        _ => false,
+    }
 }
 
 /// 从 Cookie 串判定登录成功（对齐 Kotlin 各 `isValidCookie` / BrowserLogin 的判定条件）。
