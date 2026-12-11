@@ -426,6 +426,72 @@ const ACCOUNTS = (() => {
     });
   }
 
+  /** 手动填写 Cookie 对话框（网页登录异常时的保底方案） */
+  function manualCookieDialog(platform) {
+    return new Promise((resolve) => {
+      const overlay = el('div', 'dialog-overlay');
+      const box = el('div', 'dialog');
+      box.append(el('div', 'dialog-title', (platform.label || platform.id) + ' 手动填写 Cookie'));
+      const body = el('div', 'dialog-body stack');
+      body.append(
+        el('div', 'hint', '在系统浏览器登录该网盘后，从开发者工具复制整段 Cookie 粘贴到这里。')
+      );
+      const ta = el('textarea', 'textarea');
+      ta.rows = 4;
+      ta.placeholder = '粘贴 Cookie（形如 k1=v1; k2=v2; ...）';
+      const nickname = el('input', 'input');
+      nickname.placeholder = '备注名（可选）';
+      const err = el('div', 'err');
+      err.hidden = true;
+      body.append(nickname, ta, err);
+      box.append(body);
+      const closeDialog = (value) => {
+        overlay.classList.add('dialog-leaving');
+        window.setTimeout(() => {
+          overlay.remove();
+          resolve(value);
+        }, 180);
+      };
+      const actions = el('div', 'dialog-actions');
+      actions.append(button('取消', 'btn btn-ghost', () => closeDialog(false)));
+      const ok = button('保存', 'btn', async () => {
+        const cookie = ta.value.trim();
+        if (!cookie) {
+          err.hidden = false;
+          err.textContent = '请粘贴 Cookie';
+          return;
+        }
+        ok.disabled = true;
+        try {
+          await invoke('account_save', {
+            platform: platform.id,
+            nickname: nickname.value.trim() || (platform.label || platform.id) + '（手动）',
+            cookie,
+            accessToken: '',
+          });
+          closeDialog(true);
+          toast('Cookie 已保存', 'success');
+        } catch (e) {
+          err.hidden = false;
+          err.textContent = errText(e);
+          ok.disabled = false;
+        }
+      });
+      actions.append(ok);
+      box.append(actions);
+      overlay.append(box);
+      document.body.append(overlay);
+      ta.focus();
+    });
+  }
+
+  async function startManualCookie(platform) {
+    view.menuOpen = null;
+    render();
+    const ok = await manualCookieDialog(platform);
+    if (ok) await loadPlatforms();
+  }
+
   async function startPasswordLogin(platform) {
     view.menuOpen = null;
     render();
@@ -435,6 +501,72 @@ const ACCOUNTS = (() => {
 
   async function startSmsLogin(platform) {
     await startPasswordLogin(platform);
+  }
+
+  /** 手动填写 Cookie 对话框（网页登录异常时的保底方案） */
+  function manualCookieDialog(platform) {
+    return new Promise((resolve) => {
+      const overlay = el('div', 'dialog-overlay');
+      const box = el('div', 'dialog');
+      box.append(el('div', 'dialog-title', (platform.label || platform.id) + ' 手动填写 Cookie'));
+      const body = el('div', 'dialog-body stack');
+      body.append(
+        el('div', 'hint', '在系统浏览器登录该网盘后，从开发者工具复制整段 Cookie 粘贴到这里。')
+      );
+      const ta = el('textarea', 'textarea');
+      ta.rows = 4;
+      ta.placeholder = '粘贴 Cookie（形如 k1=v1; k2=v2; ...）';
+      const nickname = el('input', 'input');
+      nickname.placeholder = '备注名（可选）';
+      const err = el('div', 'err');
+      err.hidden = true;
+      body.append(nickname, ta, err);
+      box.append(body);
+      const closeDialog = (value) => {
+        overlay.classList.add('dialog-leaving');
+        window.setTimeout(() => {
+          overlay.remove();
+          resolve(value);
+        }, 180);
+      };
+      const actions = el('div', 'dialog-actions');
+      actions.append(button('取消', 'btn btn-ghost', () => closeDialog(false)));
+      const ok = button('保存', 'btn', async () => {
+        const cookie = ta.value.trim();
+        if (!cookie) {
+          err.hidden = false;
+          err.textContent = '请粘贴 Cookie';
+          return;
+        }
+        ok.disabled = true;
+        try {
+          await invoke('account_save', {
+            platform: platform.id,
+            nickname: nickname.value.trim() || (platform.label || platform.id) + '（手动）',
+            cookie,
+            accessToken: '',
+          });
+          closeDialog(true);
+          toast('Cookie 已保存', 'success');
+        } catch (e) {
+          err.hidden = false;
+          err.textContent = errText(e);
+          ok.disabled = false;
+        }
+      });
+      actions.append(ok);
+      box.append(actions);
+      overlay.append(box);
+      document.body.append(overlay);
+      ta.focus();
+    });
+  }
+
+  async function startManualCookie(platform) {
+    view.menuOpen = null;
+    render();
+    const ok = await manualCookieDialog(platform);
+    if (ok) await loadPlatforms();
   }
 
   async function startPasswordLogin(platform) {
@@ -659,6 +791,10 @@ const ACCOUNTS = (() => {
               startPasswordLogin(platform);
             }));
           }
+          menu.append(button('手动填 Cookie', 'dropdown-item', () => {
+            view.menuOpen = null;
+            startManualCookie(platform);
+          }));
           if (platform.logged_in) {
             menu.append(button('删除账号', 'dropdown-item danger', () => {
               view.menuOpen = null;
