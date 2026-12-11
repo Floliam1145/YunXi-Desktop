@@ -46,6 +46,7 @@ const ACCOUNTS = (() => {
     stack: [],
     files: [],
     search: '',
+    navAnim: null, // 'in' | 'back'：进入/返回时播一次滑动动画
     loading: false,
     dirLoading: false,
     error: '',
@@ -167,6 +168,7 @@ const ACCOUNTS = (() => {
       return;
     }
     view.mode = 'browse';
+    view.navAnim = 'in';
     view.selected = platform.id;
     view.stack = [];
     view.files = [];
@@ -177,6 +179,7 @@ const ACCOUNTS = (() => {
   function backToList() {
     view.search = '';
     view.mode = 'list';
+    view.navAnim = 'back';
     view.selected = null;
     view.stack = [];
     view.files = [];
@@ -186,12 +189,14 @@ const ACCOUNTS = (() => {
 
   function enterDir(file) {
     view.search = '';
+    view.navAnim = 'in';
     view.stack.push({ fid: String(file.fid), name: String(file.file_name || '未命名') });
     loadDir(view.stack[view.stack.length - 1].fid);
   }
   function goUp() {
     view.search = '';
     if (!view.stack.length) return;
+    view.navAnim = 'back';
     view.stack.pop();
     loadDir(currentDirToken());
   }
@@ -794,6 +799,10 @@ const ACCOUNTS = (() => {
     const host = view.host;
     if (!host || !host.isConnected) return;
     host.replaceChildren();
+    host.classList.remove('browse-in', 'browse-back');
+    if (view.navAnim === 'in') host.classList.add('browse-in');
+    else if (view.navAnim === 'back') host.classList.add('browse-back');
+    view.navAnim = null;
     if (view.mode === 'browse') renderBrowse(host);
     else renderList(host);
     // 菜单打开时：点页面其它位置关闭
