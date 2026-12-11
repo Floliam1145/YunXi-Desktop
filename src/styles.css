@@ -1490,3 +1490,50 @@ button:focus:not(:focus-visible) {
 .search-row { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; }
 .search-row .search-icon { display: flex; color: var(--variant, #CAC4D0); flex: none; }
 .search-row .input { flex: 1 1 auto; min-width: 0; }
+
+/* ===================== 全局切换动画 ===================== */
+
+/* 页面进入（路由切换） */
+@keyframes page-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.page-enter { animation: page-in .22s cubic-bezier(.2,.7,.3,1); }
+
+/* 列表/卡片依次淡入（stagger，最多 10 项） */
+@keyframes item-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.list > .list-row, .cards > .card, .stack > .task-card, .task-grid > .task-card, .settings-list > .settings-entry {
+  animation: item-in .22s ease backwards;
+}
+.list > .list-row:nth-child(1), .cards > .card:nth-child(1), .stack > .task-card:nth-child(1) { animation-delay: .02s; }
+.list > .list-row:nth-child(2), .cards > .card:nth-child(2), .stack > .task-card:nth-child(2) { animation-delay: .04s; }
+.list > .list-row:nth-child(3), .cards > .card:nth-child(3), .stack > .task-card:nth-child(3) { animation-delay: .06s; }
+.list > .list-row:nth-child(4), .cards > .card:nth-child(4), .stack > .task-card:nth-child(4) { animation-delay: .08s; }
+.list > .list-row:nth-child(5), .cards > .card:nth-child(5), .stack > .task-card:nth-child(5) { animation-delay: .10s; }
+.list > .list-row:nth-child(6), .cards > .card:nth-child(6), .stack > .task-card:nth-child(6) { animation-delay: .12s; }
+.list > .list-row:nth-child(7), .cards > .card:nth-child(7), .stack > .task-card:nth-child(7) { animation-delay: .14s; }
+.list > .list-row:nth-child(8), .cards > .card:nth-child(8), .stack > .task-card:nth-child(8) { animation-delay: .16s; }
+.list > .list-row:nth-child(n+9), .cards > .card:nth-child(n+9), .stack > .task-card:nth-child(n+9) { animation-delay: .18s; }
+
+/* 下拉菜单出现 */
+@keyframes menu-in { from { opacity: 0; transform: scale(.95) translateY(-5px); } to { opacity: 1; transform: none; } }
+.dropdown-menu { animation: menu-in .16s cubic-bezier(.2,.7,.3,1); transform-origin: top right; }
+
+/* 进度条平滑增长 */
+.progress > .fill { transition: width .35s ease; }
+.task-card .progress > .fill { transition: width .35s ease; }
+
+/* 徽章/状态变化平滑 */
+.badge { transition: background-color .2s ease, color .2s ease; }
+
+/* 设置二级页（进入/退出） */
+.settings-page-enter { animation: page-in .2s cubic-bezier(.2,.7,.3,1); }
+.settings-page-leave { animation: page-in .16s ease reverse forwards; }
+
+/* 按钮/卡片过渡 */
+.btn, .card, .list-row, .task-card, .settings-entry { transition: background-color .18s ease, border-color .18s ease, transform .12s ease; }
+.list-row.clickable:active, .card:active, .settings-entry:active { transform: scale(.995); }
+
+/* 空状态/错误卡出现 */
+.empty, .empty-state { animation: item-in .28s ease backwards; }
+
+/* 侧边栏选中项弹动 */
+@keyframes rail-pop { 0% { transform: scale(.92); } 55% { transform: scale(1.05); } 100% { transform: scale(1); } }
+.rail-item.active { animation: rail-pop .24s cubic-bezier(.2,.7,.3,1); }

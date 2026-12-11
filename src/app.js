@@ -659,7 +659,7 @@ const router = {
     }
 
     pageEl.replaceChildren();
-    const host = el('div', 'page-body');
+    const host = el('div', 'page-body page-enter');
     pageEl.append(host);
     pageEl.scrollTop = 0;
     router._current = name;
