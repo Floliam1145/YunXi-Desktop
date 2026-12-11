@@ -280,30 +280,58 @@ const SETTINGS = (() => {
       card.append(el('div', 'hint', '留空则下载到系统临时目录下的 yunx-rs。'));
       card.append(el('div', 'divider'));
       card.append(sectionLabel('下载引擎（aria2 / gopeed）'));
+      const ENGINE_DETAILS = {
+        aria2: {
+          desc: '多线程下载引擎（JSON-RPC 控制，随机端口 + 访问令牌）。支持多连接、断点续传，适合大文件稳定下载。',
+        },
+        gopeed: {
+          desc: '现代下载库（REST API 控制）。支持 HTTP 直链与多协议，适合做备用引擎。',
+        },
+      };
       ['aria2', 'gopeed'].forEach((engine) => {
         const st = view.engine[engine] || {};
-        const row = el('div', 'list-row');
-        const main = el('div', 'list-row-main');
-        main.append(el('div', 'list-row-title', engine));
-        let sub = st.installed ? '已安装' + (st.version ? ' v' + st.version : '') : '未安装';
-        if (st.running) sub += ' · 运行中';
-        main.append(el('div', 'list-row-sub', sub));
-        row.append(main);
+        const detail = ENGINE_DETAILS[engine] || { desc: '' };
+        const box = el('div', 'card-flat stack engine-card');
+        const top = el('div', 'row-between');
+        const nameBox = el('div', 'grow');
+        const titleRow = el('div', 'row');
+        titleRow.append(el('div', 'list-row-title', engine === 'aria2' ? 'Aria2' : 'Gopeed'));
+        if (st.installed) titleRow.append(el('span', 'badge badge-ok', '已安装'));
+        else titleRow.append(el('span', 'badge', '未安装'));
+        if (st.running) titleRow.append(el('span', 'badge badge-ok', '运行中'));
+        nameBox.append(titleRow);
+        nameBox.append(el('div', 'list-row-sub', st.installed ? ('版本 ' + (st.version || '未知')) : '尚未部署'));
+        top.append(nameBox);
         const actions = el('div', 'row');
         const busyKey = engine + ':prepare';
         if (!st.installed) {
           const b = button(view.busy[busyKey] ? '准备中…' : '一键准备', 'btn btn-sm', () => engineAction(engine, 'prepare'));
           if (view.busy[busyKey]) b.disabled = true;
           actions.append(b);
-        } else if (st.running) {
-          actions.append(button('停止', 'btn btn-sm btn-outline', () => engineAction(engine, 'stop')));
         } else {
-          actions.append(button('启动', 'btn btn-sm', () => engineAction(engine, 'start')));
+          if (st.running) {
+            actions.append(button('停止', 'btn btn-sm btn-outline', () => engineAction(engine, 'stop')));
+          } else {
+            actions.append(button('启动', 'btn btn-sm', () => engineAction(engine, 'start')));
+          }
+          actions.append(button(view.busy[engine + ':prepare'] ? '更新中…' : '检查更新', 'btn btn-sm btn-ghost', () => engineAction(engine, 'prepare')));
         }
-        row.append(actions);
-        card.append(row);
+        top.append(actions);
+        box.append(top);
+        box.append(el('div', 'hint', detail.desc));
+        if (st.path) {
+          const pathLine = el('div', 'engine-path');
+          pathLine.textContent = '路径：' + st.path;
+          pathLine.title = st.path;
+          box.append(pathLine);
+        }
+        // 当前选中的引擎
+        if (String(settings().engine || 'builtin') === engine) {
+          box.append(el('div', 'hint', '✓ 当前使用此引擎（下载页/解析页生效）'));
+        }
+        card.append(box);
       });
-      card.append(el('div', 'hint', '未安装的引擎可一键从 GitHub 下载部署；已安装也可直接选用。'));
+      card.append(el('div', 'hint', '未安装的引擎可一键从 GitHub 下载部署（校验 sha256 后解压）；已安装可「检查更新」升级到最新版。'));
     } else if (sectionId === 'network') {
       card.append(sectionLabel('GitHub 镜像前缀'));
       const mirror = el('input', 'input');

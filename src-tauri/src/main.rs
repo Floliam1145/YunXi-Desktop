@@ -479,12 +479,12 @@ async fn login_start(
 }
 
 #[tauri::command]
-fn login_poll(
+async fn login_poll(
     app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
     platform: String,
     session_id: String,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let label = format!("login-{}", session_id);
     // 1) hub 终态优先：用户已取消登录 / 窗口关闭事件已把会话置终态
     if let Some(s) = hub.poll(&session_id) {
@@ -492,7 +492,7 @@ fn login_poll(
             if let Some(win) = app.get_webview_window(&label) {
                 let _ = win.close();
             }
-            return serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie });
+            return Ok(serde_json::json!({ "status": s.status.as_str(), "cookie": s.cookie }));
         }
     }
     // 2) 窗口存在：只有在可见时读 cookie（不可见=用户已关闭但 Tauri 尚未销毁）
@@ -508,29 +508,30 @@ fn login_poll(
                 if yunx_core::login::is_logged_in_cookie(&up, &cookie_str) {
                     hub.complete(&session_id, cookie_str.clone());
                     let _ = win.close();
-                    return serde_json::json!({ "status": "logged_in", "cookie": cookie_str });
+                    return Ok(serde_json::json!({ "status": "logged_in", "cookie": cookie_str }));
                 }
             }
-            return serde_json::json!({ "status": "waiting", "cookie": "" });
+            return Ok(serde_json::json!({ "status": "waiting", "cookie": "" }));
         }
         hub.cancel(&session_id);
-        return serde_json::json!({ "status": "closed", "cookie": "" });
+        return Ok(serde_json::json!({ "status": "closed", "cookie": "" }));
     }
     // 3) 窗口不存在 = 已关闭
     hub.cancel(&session_id);
-    serde_json::json!({ "status": "closed", "cookie": "" })
+    Ok(serde_json::json!({ "status": "closed", "cookie": "" }))
 }
 
 #[tauri::command]
-fn login_cancel(
+async fn login_cancel(
     app: tauri::AppHandle,
     hub: tauri::State<'_, Arc<yunx_core::login::LoginHub>>,
     session_id: String,
-) {
+) -> Result<(), String> {
     if let Some(win) = app.get_webview_window(&format!("login-{}", session_id)) {
         let _ = win.close();
     }
     hub.cancel(&session_id);
+    Ok(())
 }
 
 // ---------------- 引擎 ----------------
@@ -540,12 +541,16 @@ fn engine_status() -> serde_json::Value {
     let mut out = serde_json::Map::new();
     for engine in ["aria2", "gopeed"] {
         let st = yunx_core::provision::status(engine);
+        let path = yunx_core::provision::local_exe(engine)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
         out.insert(
             engine.to_string(),
             serde_json::json!({
                 "installed": st.installed,
                 "version": st.version,
                 "running": st.running,
+                "path": path,
             }),
         );
     }

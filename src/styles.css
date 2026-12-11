@@ -1433,3 +1433,7 @@ button:focus:not(:focus-visible) {
 @keyframes section-back { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: translateX(0); } }
 .section-enter { animation: section-in .22s cubic-bezier(.2,.7,.3,1); }
 .settings-back .section-enter { animation: section-back .22s cubic-bezier(.2,.7,.3,1); }
+
+/* ===== 引擎详情卡 ===== */
+.engine-card { padding: 12px 14px; border-radius: 14px; background: var(--surface2); display: flex; flex-direction: column; gap: 6px; }
+.engine-path { font-size: 11px; color: var(--variant, #CAC4D0); word-break: break-all; opacity: .85; }
